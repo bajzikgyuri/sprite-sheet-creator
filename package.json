@@ -10,6 +10,8 @@
   },
   "dependencies": {
     "@fal-ai/client": "^1.2.1",
+    "gifenc": "^1.0.3",
+    "jszip": "^3.10.1",
     "next": "^14.2.21",
     "pixi.js": "^8.0.0",
     "react": "^18.3.1",

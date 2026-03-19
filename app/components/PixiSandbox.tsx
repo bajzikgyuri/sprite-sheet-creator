@@ -27,8 +27,11 @@ interface PixiSandboxProps {
   jumpFrames: Frame[];
   attackFrames: Frame[];
   idleFrames: Frame[];
+  cheerFrames: Frame[];
   fps: number;
   customBackgroundLayers?: CustomBackgroundLayers;
+  imageSmoothingEnabled?: boolean;
+  attackScaleBoost?: number;
 }
 
 // Default side-scroller parallax layers
@@ -47,7 +50,17 @@ const CUSTOM_PARALLAX_SPEEDS = [0, 0.3, 0.6];
 const JUMP_VELOCITY = -12;
 const GRAVITY = 0.6;
 
-export default function PixiSandbox({ walkFrames, jumpFrames, attackFrames, idleFrames, fps, customBackgroundLayers }: PixiSandboxProps) {
+export default function PixiSandbox({
+  walkFrames,
+  jumpFrames,
+  attackFrames,
+  idleFrames,
+  cheerFrames,
+  fps,
+  customBackgroundLayers,
+  imageSmoothingEnabled = false,
+  attackScaleBoost = 1.35,
+}: PixiSandboxProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const characterState = useRef({
@@ -58,14 +71,17 @@ export default function PixiSandbox({ walkFrames, jumpFrames, attackFrames, idle
     isWalking: false,
     isJumping: false,
     isAttacking: false,
+    isCheering: false,
     walkFrameIndex: 0,
     jumpFrameIndex: 0,
     attackFrameIndex: 0,
     idleFrameIndex: 0,
+    cheerFrameIndex: 0,
     frameTime: 0,
     jumpFrameTime: 0,
     attackFrameTime: 0,
     idleFrameTime: 0,
+    cheerFrameTime: 0,
   });
   const keysPressed = useRef<Set<string>>(new Set());
   const animationRef = useRef<number>(0);
@@ -73,11 +89,13 @@ export default function PixiSandbox({ walkFrames, jumpFrames, attackFrames, idle
   const jumpImagesRef = useRef<HTMLImageElement[]>([]);
   const attackImagesRef = useRef<HTMLImageElement[]>([]);
   const idleImagesRef = useRef<HTMLImageElement[]>([]);
+  const cheerImagesRef = useRef<HTMLImageElement[]>([]);
   // Store frame metadata for bounding box info
   const walkFrameDataRef = useRef<Frame[]>([]);
   const jumpFrameDataRef = useRef<Frame[]>([]);
   const attackFrameDataRef = useRef<Frame[]>([]);
   const idleFrameDataRef = useRef<Frame[]>([]);
+  const cheerFrameDataRef = useRef<Frame[]>([]);
   const bgLayersRef = useRef<HTMLImageElement[]>([]);
   const bgLoadedRef = useRef(false);
   // Custom background layers
@@ -256,13 +274,34 @@ export default function PixiSandbox({ walkFrames, jumpFrames, attackFrames, idle
     }
   }, [idleFrames]);
 
+  // Load cheer sprite frames
+  useEffect(() => {
+    const loadImages = async () => {
+      const images: HTMLImageElement[] = [];
+      for (const frame of cheerFrames) {
+        const img = new Image();
+        img.src = frame.dataUrl;
+        await new Promise((resolve) => {
+          img.onload = resolve;
+        });
+        images.push(img);
+      }
+      cheerImagesRef.current = images;
+      cheerFrameDataRef.current = cheerFrames;
+    };
+
+    if (cheerFrames.length > 0) {
+      loadImages();
+    }
+  }, [cheerFrames]);
+
   // Main game loop
   const gameLoop = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     
     const ctx = canvas.getContext("2d")!;
-    ctx.imageSmoothingEnabled = false;
+    ctx.imageSmoothingEnabled = imageSmoothingEnabled;
 
     // Calculate delta time for frame-rate independent animation
     const currentTime = performance.now();
@@ -274,6 +313,7 @@ export default function PixiSandbox({ walkFrames, jumpFrames, attackFrames, idle
     const jumpImages = jumpImagesRef.current;
     const attackImages = attackImagesRef.current;
     const idleImages = idleImagesRef.current;
+    const cheerImages = cheerImagesRef.current;
     const bgLayers = bgLayersRef.current;
     // Accumulate time in seconds (not frames) for frame-rate independent effects
     timeRef.current += deltaTime;
@@ -283,11 +323,11 @@ export default function PixiSandbox({ walkFrames, jumpFrames, attackFrames, idle
 
     // Check if walking (horizontal movement) - can't walk while attacking on ground
     const movingHorizontally = keysPressed.current.has("right") || keysPressed.current.has("left");
-    state.isWalking = movingHorizontally && !state.isJumping && !state.isAttacking;
+    state.isWalking = movingHorizontally && !state.isJumping && !state.isAttacking && !state.isCheering;
 
     // Handle horizontal movement (works both on ground and in air, but not during ground attack)
     // Movement speed normalized to 60 FPS for frame-rate independence
-    const canMove = !state.isAttacking || state.isJumping; // Can move during air attack
+    const canMove = (!state.isAttacking && !state.isCheering) || state.isJumping; // Can move during air attack
     const moveAmount = MOVE_SPEED * deltaTime * 60;
     if (canMove) {
       if (keysPressed.current.has("right")) {
@@ -406,7 +446,7 @@ export default function PixiSandbox({ walkFrames, jumpFrames, attackFrames, idle
     }
 
     // Idle animation - plays when standing still (not walking, jumping, or attacking)
-    if (!state.isWalking && !state.isJumping && !state.isAttacking && idleImages.length > 0) {
+    if (!state.isWalking && !state.isJumping && !state.isAttacking && !state.isCheering && idleImages.length > 0) {
       state.idleFrameTime += deltaTime;
       const idleFrameDuration = 1 / (currentFps * 0.5); // Slower for subtle breathing
       if (state.idleFrameTime >= idleFrameDuration) {
@@ -416,7 +456,7 @@ export default function PixiSandbox({ walkFrames, jumpFrames, attackFrames, idle
     }
 
     // Jump animation - using delta time for frame-rate independence
-    if (state.isJumping && jumpImages.length > 0 && !state.isAttacking) {
+    if (state.isJumping && jumpImages.length > 0 && !state.isAttacking && !state.isCheering) {
       state.jumpFrameTime += deltaTime;
       const jumpFrameDuration = 1 / (currentFps * 0.8); // Slightly slower than walk
       if (state.jumpFrameTime >= jumpFrameDuration) {
@@ -444,7 +484,23 @@ export default function PixiSandbox({ walkFrames, jumpFrames, attackFrames, idle
       }
     }
 
-    // Determine which sprite to draw (priority: attack > jump > walk > idle)
+    // Cheer animation - plays once then returns to idle
+    if (state.isCheering && cheerImages.length > 0) {
+      state.cheerFrameTime += deltaTime;
+      const cheerFrameDuration = 1 / Math.max(1, currentFps);
+      if (state.cheerFrameTime >= cheerFrameDuration) {
+        state.cheerFrameTime -= cheerFrameDuration;
+        state.cheerFrameIndex++;
+
+        if (state.cheerFrameIndex >= cheerImages.length) {
+          state.isCheering = false;
+          state.cheerFrameIndex = 0;
+          state.cheerFrameTime = 0;
+        }
+      }
+    }
+
+    // Determine which sprite to draw (priority: cheer > attack > jump > walk > idle)
     let currentImg: HTMLImageElement | null = null;
     let currentFrameData: Frame | null = null;
     
@@ -452,8 +508,13 @@ export default function PixiSandbox({ walkFrames, jumpFrames, attackFrames, idle
     const jumpFrameData = jumpFrameDataRef.current;
     const attackFrameData = attackFrameDataRef.current;
     const idleFrameData = idleFrameDataRef.current;
-    
-    if (state.isAttacking && attackImages.length > 0) {
+    const cheerFrameData = cheerFrameDataRef.current;
+
+    if (state.isCheering && cheerImages.length > 0) {
+      const idx = Math.min(state.cheerFrameIndex, cheerImages.length - 1);
+      currentImg = cheerImages[idx];
+      currentFrameData = cheerFrameData[idx] || null;
+    } else if (state.isAttacking && attackImages.length > 0) {
       // Use attack frames (highest priority)
       const idx = Math.min(state.attackFrameIndex, attackImages.length - 1);
       currentImg = attackImages[idx];
@@ -490,7 +551,7 @@ export default function PixiSandbox({ walkFrames, jumpFrames, attackFrames, idle
       // Apply scale boost for attack frames - the AI renders characters smaller
       // to fit spell effects, so we compensate
       const isAttackFrame = state.isAttacking && attackImages.length > 0;
-      const scale = baseScale * (isAttackFrame ? 1.35 : 1.0);
+      const scale = baseScale * (isAttackFrame ? attackScaleBoost : 1.0);
       
       const drawWidth = currentImg.width * scale;
       const drawHeight = currentImg.height * scale;
@@ -501,7 +562,7 @@ export default function PixiSandbox({ walkFrames, jumpFrames, attackFrames, idle
       
       // Only add bob when walking on ground
       // timeRef is now in seconds, so multiply by 18 (was 0.3 * 60fps) for same visual speed
-      const bob = state.isWalking && !state.isJumping && !state.isAttacking ? Math.sin(timeRef.current * 18) * 2 : 0;
+      const bob = state.isWalking && !state.isJumping && !state.isAttacking && !state.isCheering ? Math.sin(timeRef.current * 18) * 2 : 0;
       
       // Position so feet are at GROUND_Y
       // drawY is top-left of the sprite, so: drawY + feetY = GROUND_Y
@@ -541,7 +602,7 @@ export default function PixiSandbox({ walkFrames, jumpFrames, attackFrames, idle
     ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
 
     animationRef.current = requestAnimationFrame(gameLoop);
-  }, []);
+  }, [attackScaleBoost, imageSmoothingEnabled]);
 
   // Initialize
   useEffect(() => {
@@ -562,6 +623,7 @@ export default function PixiSandbox({ walkFrames, jumpFrames, attackFrames, idle
     characterState.current.velocityY = 0;
     characterState.current.isJumping = false;
     characterState.current.isAttacking = false;
+    characterState.current.isCheering = false;
     cameraX.current = 0;
     lastTimeRef.current = performance.now(); // Reset time reference
 
@@ -574,18 +636,24 @@ export default function PixiSandbox({ walkFrames, jumpFrames, attackFrames, idle
       if (e.key === "a" || e.key === "A" || e.key === "ArrowLeft") {
         keysPressed.current.add("left");
       }
-      // Jump on W or Up arrow - only if on ground and not attacking
-      if ((e.key === "w" || e.key === "W" || e.key === "ArrowUp") && !characterState.current.isJumping && !characterState.current.isAttacking) {
+      // Jump on W or Up arrow - only if on ground and not attacking/cheering
+      if ((e.key === "w" || e.key === "W" || e.key === "ArrowUp") && !characterState.current.isJumping && !characterState.current.isAttacking && !characterState.current.isCheering) {
         characterState.current.isJumping = true;
         characterState.current.velocityY = JUMP_VELOCITY;
         characterState.current.jumpFrameIndex = 0;
         characterState.current.jumpFrameTime = 0;
       }
-      // Attack on J - only if not already attacking
-      if ((e.key === "j" || e.key === "J") && !characterState.current.isAttacking) {
+      // Attack on J - only if not already attacking/cheering
+      if ((e.key === "j" || e.key === "J") && !characterState.current.isAttacking && !characterState.current.isCheering) {
         characterState.current.isAttacking = true;
         characterState.current.attackFrameIndex = 0;
         characterState.current.attackFrameTime = 0;
+      }
+      // Cheer on H - only if not attacking/jumping and there are cheer frames
+      if ((e.key === "h" || e.key === "H") && !characterState.current.isAttacking && !characterState.current.isJumping && !characterState.current.isCheering && cheerImagesRef.current.length > 0) {
+        characterState.current.isCheering = true;
+        characterState.current.cheerFrameIndex = 0;
+        characterState.current.cheerFrameTime = 0;
       }
     };
 

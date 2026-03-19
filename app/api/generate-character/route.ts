@@ -1,36 +1,29 @@
 import { fal } from "@fal-ai/client";
 import { NextRequest, NextResponse } from "next/server";
+import { resolveStylePreset, STYLE_PRESETS } from "@/app/lib/style-presets";
+import { createRequestId, serverLogger } from "@/app/lib/server-logger";
 
 // Configure fal client with API key from environment
 fal.config({
   credentials: process.env.FAL_KEY,
 });
 
-const CHARACTER_STYLE_PROMPT = `Generate a single character only, centered in the frame on a plain white background.
-The character should be rendered in detailed 32-bit pixel art style (like PlayStation 1 / SNES era games).
-Include proper shading, highlights, and anti-aliased edges for a polished look.
-The character should have well-defined features, expressive details, and rich colors.
-Show in a front-facing or 3/4 view pose, standing idle, suitable for sprite sheet animation.`;
-
-const IMAGE_TO_PIXEL_PROMPT = `Transform this character into detailed 32-bit pixel art style (like PlayStation 1 / SNES era games).
-IMPORTANT: Must be a FULL BODY shot showing the entire character from head to feet.
-Keep the character centered in the frame on a plain white background.
-Include proper shading, highlights, and anti-aliased edges for a polished look.
-The character should have well-defined features, expressive details, and rich colors.
-Show in a front-facing or 3/4 view pose, standing idle, suitable for sprite sheet animation.
-Maintain the character's key features, colors, and identity while converting to pixel art.`;
-
 export async function POST(request: NextRequest) {
+  const requestId = createRequestId();
+  const startedAt = Date.now();
   try {
-    const { prompt, imageUrl } = await request.json();
+    serverLogger.info("generate-character request started", { requestId });
+    const { prompt, imageUrl, stylePreset } = await request.json();
+    const resolvedStylePreset = resolveStylePreset(stylePreset);
+    const styleConfig = STYLE_PRESETS[resolvedStylePreset];
 
-    // Image-to-image mode: convert uploaded image to pixel art
+    // Image-to-image mode: convert uploaded image to selected style
     if (imageUrl) {
       const fullPrompt = prompt
-        ? `${prompt}. ${IMAGE_TO_PIXEL_PROMPT}`
-        : IMAGE_TO_PIXEL_PROMPT;
+        ? `${prompt}. ${styleConfig.characterImageInstruction}`
+        : styleConfig.characterImageInstruction;
 
-      const result = await fal.subscribe("fal-ai/nano-banana-pro/edit", {
+      const result = await fal.subscribe("fal-ai/nano-banana-2/edit", {
         input: {
           prompt: fullPrompt,
           image_urls: [imageUrl],
@@ -46,30 +39,44 @@ export async function POST(request: NextRequest) {
       };
 
       if (!data.images || data.images.length === 0) {
+        serverLogger.warn("generate-character image mode returned no images", {
+          requestId,
+          durationMs: Date.now() - startedAt,
+        });
         return NextResponse.json(
-          { error: "No image generated" },
+          { error: "No image generated", requestId },
           { status: 500 }
         );
       }
 
+      serverLogger.info("generate-character image mode succeeded", {
+        requestId,
+        durationMs: Date.now() - startedAt,
+        stylePreset: resolvedStylePreset,
+      });
       return NextResponse.json({
         imageUrl: data.images[0].url,
         width: data.images[0].width,
         height: data.images[0].height,
+        requestId,
       });
     }
 
     // Text-to-image mode: generate from prompt
     if (!prompt) {
+      serverLogger.warn("generate-character validation failed", {
+        requestId,
+        reason: "missing_prompt_or_image",
+      });
       return NextResponse.json(
-        { error: "Prompt or image URL is required" },
+        { error: "Prompt or image URL is required", requestId },
         { status: 400 }
       );
     }
 
-    const fullPrompt = `${prompt}. ${CHARACTER_STYLE_PROMPT}`;
+    const fullPrompt = `${prompt}. ${styleConfig.characterTextInstruction}`;
 
-    const result = await fal.subscribe("fal-ai/nano-banana-pro", {
+    const result = await fal.subscribe("fal-ai/nano-banana-2", {
       input: {
         prompt: fullPrompt,
         num_images: 1,
@@ -84,25 +91,42 @@ export async function POST(request: NextRequest) {
     };
 
     if (!data.images || data.images.length === 0) {
+      serverLogger.warn("generate-character text mode returned no images", {
+        requestId,
+        durationMs: Date.now() - startedAt,
+      });
       return NextResponse.json(
-        { error: "No image generated" },
+        { error: "No image generated", requestId },
         { status: 500 }
       );
     }
 
+    serverLogger.info("generate-character text mode succeeded", {
+      requestId,
+      durationMs: Date.now() - startedAt,
+      stylePreset: resolvedStylePreset,
+    });
     return NextResponse.json({
       imageUrl: data.images[0].url,
       width: data.images[0].width,
       height: data.images[0].height,
+      stylePreset: resolvedStylePreset,
+      requestId,
     });
   } catch (error: unknown) {
-    console.error("Error generating character:", error);
-    // Log full error details for fal.ai validation errors
-    if (error && typeof error === 'object' && 'body' in error) {
-      console.error("Error body:", JSON.stringify((error as { body: unknown }).body, null, 2));
-    }
+    serverLogger.error(
+      "generate-character request failed",
+      serverLogger.errorContext(error, {
+        requestId,
+        durationMs: Date.now() - startedAt,
+        falErrorBody:
+          error && typeof error === "object" && "body" in error
+            ? (error as { body?: unknown }).body
+            : undefined,
+      })
+    );
     return NextResponse.json(
-      { error: "Failed to generate character" },
+      { error: "Failed to generate character", requestId },
       { status: 500 }
     );
   }

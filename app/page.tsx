@@ -1,6 +1,13 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback, lazy, Suspense } from "react";
+import JSZip from "jszip";
+import { GIFEncoder, quantize, applyPalette } from "gifenc";
+import {
+  DEFAULT_STYLE_PRESET,
+  STYLE_PRESETS,
+  type StylePreset,
+} from "@/app/lib/style-presets";
 
 // Dynamically import PixiSandbox to avoid SSR issues
 const PixiSandbox = lazy(() => import("./components/PixiSandbox"));
@@ -79,29 +86,38 @@ function getContentBounds(ctx: CanvasRenderingContext2D, width: number, height: 
 }
 
 export default function Home() {
+  const stylePresetEntries = Object.entries(STYLE_PRESETS) as Array<
+    [StylePreset, (typeof STYLE_PRESETS)[StylePreset]]
+  >;
+
   // Step management
   const [currentStep, setCurrentStep] = useState<Step>(1);
   const [completedSteps, setCompletedSteps] = useState<Set<number>>(new Set());
 
   // Step 1: Character generation
   const [characterInputMode, setCharacterInputMode] = useState<"text" | "image">("text");
+  const [stylePreset, setStylePreset] = useState<StylePreset>(DEFAULT_STYLE_PRESET);
   const [characterPrompt, setCharacterPrompt] = useState("");
   const [inputImageUrl, setInputImageUrl] = useState("");
   const [characterImageUrl, setCharacterImageUrl] = useState<string | null>(null);
   const [isGeneratingCharacter, setIsGeneratingCharacter] = useState(false);
+  const [spriteGridCols, setSpriteGridCols] = useState(2);
+  const [spriteGridRows, setSpriteGridRows] = useState(2);
 
-  // Step 2: Sprite sheet generation (walk + jump + attack + idle)
+  // Step 2: Sprite sheet generation (walk + jump + attack + idle + cheer)
   const [walkSpriteSheetUrl, setWalkSpriteSheetUrl] = useState<string | null>(null);
   const [jumpSpriteSheetUrl, setJumpSpriteSheetUrl] = useState<string | null>(null);
   const [attackSpriteSheetUrl, setAttackSpriteSheetUrl] = useState<string | null>(null);
   const [idleSpriteSheetUrl, setIdleSpriteSheetUrl] = useState<string | null>(null);
+  const [cheerSpriteSheetUrl, setCheerSpriteSheetUrl] = useState<string | null>(null);
   const [isGeneratingSpriteSheet, setIsGeneratingSpriteSheet] = useState(false);
 
-  // Step 3: Background removal (walk + jump + attack + idle)
+  // Step 3: Background removal (walk + jump + attack + idle + cheer)
   const [walkBgRemovedUrl, setWalkBgRemovedUrl] = useState<string | null>(null);
   const [jumpBgRemovedUrl, setJumpBgRemovedUrl] = useState<string | null>(null);
   const [attackBgRemovedUrl, setAttackBgRemovedUrl] = useState<string | null>(null);
   const [idleBgRemovedUrl, setIdleBgRemovedUrl] = useState<string | null>(null);
+  const [cheerBgRemovedUrl, setCheerBgRemovedUrl] = useState<string | null>(null);
   const [isRemovingBg, setIsRemovingBg] = useState(false);
 
   // Step 4: Frame extraction (grid-based) - walk
@@ -140,10 +156,19 @@ export default function Home() {
   const [idleSpriteSheetDimensions, setIdleSpriteSheetDimensions] = useState({ width: 0, height: 0 });
   const idleSpriteSheetRef = useRef<HTMLImageElement>(null);
 
+  // Step 4: Frame extraction (grid-based) - cheer
+  const [cheerGridCols, setCheerGridCols] = useState(2);
+  const [cheerGridRows, setCheerGridRows] = useState(2);
+  const [cheerVerticalDividers, setCheerVerticalDividers] = useState<number[]>([]);
+  const [cheerHorizontalDividers, setCheerHorizontalDividers] = useState<number[]>([]);
+  const [cheerExtractedFrames, setCheerExtractedFrames] = useState<Frame[]>([]);
+  const [cheerSpriteSheetDimensions, setCheerSpriteSheetDimensions] = useState({ width: 0, height: 0 });
+  const cheerSpriteSheetRef = useRef<HTMLImageElement>(null);
+
   const containerRef = useRef<HTMLDivElement>(null);
   
   // Which sprite sheet is being edited
-  const [activeSheet, setActiveSheet] = useState<"walk" | "jump" | "attack" | "idle">("walk");
+  const [activeSheet, setActiveSheet] = useState<"walk" | "jump" | "attack" | "idle" | "cheer">("walk");
 
   // Step 5: Animation preview
   const [currentFrameIndex, setCurrentFrameIndex] = useState(0);
@@ -163,6 +188,8 @@ export default function Home() {
 
   // Error handling
   const [error, setError] = useState<string | null>(null);
+  const [isExportingZip, setIsExportingZip] = useState(false);
+  const [isImportingZip, setIsImportingZip] = useState(false);
 
   // Initialize walk divider positions when grid changes
   useEffect(() => {
@@ -232,6 +259,23 @@ export default function Home() {
     }
   }, [idleGridCols, idleGridRows, idleSpriteSheetDimensions.width]);
 
+  // Initialize cheer divider positions when grid changes
+  useEffect(() => {
+    if (cheerSpriteSheetDimensions.width > 0) {
+      const vPositions: number[] = [];
+      for (let i = 1; i < cheerGridCols; i++) {
+        vPositions.push((i / cheerGridCols) * 100);
+      }
+      setCheerVerticalDividers(vPositions);
+
+      const hPositions: number[] = [];
+      for (let i = 1; i < cheerGridRows; i++) {
+        hPositions.push((i / cheerGridRows) * 100);
+      }
+      setCheerHorizontalDividers(hPositions);
+    }
+  }, [cheerGridCols, cheerGridRows, cheerSpriteSheetDimensions.width]);
+
   // Extract walk frames when divider positions change
   useEffect(() => {
     if (walkBgRemovedUrl && walkSpriteSheetDimensions.width > 0) {
@@ -259,6 +303,13 @@ export default function Home() {
       extractIdleFrames();
     }
   }, [idleBgRemovedUrl, idleVerticalDividers, idleHorizontalDividers, idleSpriteSheetDimensions]);
+
+  // Extract cheer frames when divider positions change
+  useEffect(() => {
+    if (cheerBgRemovedUrl && cheerSpriteSheetDimensions.width > 0) {
+      extractCheerFrames();
+    }
+  }, [cheerBgRemovedUrl, cheerVerticalDividers, cheerHorizontalDividers, cheerSpriteSheetDimensions]);
 
   // Animation loop (uses walk frames for preview)
   useEffect(() => {
@@ -343,6 +394,30 @@ export default function Home() {
 
   // Sandbox keyboard controls and game loop are now handled inside PixiSandbox component
 
+  const markCompletedSteps = (...steps: number[]) => {
+    setCompletedSteps((prev) => {
+      const next = new Set(prev);
+      steps.forEach((step) => next.add(step));
+      return next;
+    });
+  };
+
+  const currentStyle = STYLE_PRESETS[stylePreset];
+
+  const getSpriteGenerationReferenceImageUrl = () =>
+    characterImageUrl ||
+    walkBgRemovedUrl ||
+    walkSpriteSheetUrl ||
+    jumpBgRemovedUrl ||
+    jumpSpriteSheetUrl ||
+    attackBgRemovedUrl ||
+    attackSpriteSheetUrl ||
+    idleBgRemovedUrl ||
+    idleSpriteSheetUrl ||
+    cheerBgRemovedUrl ||
+    cheerSpriteSheetUrl ||
+    null;
+
   // API calls
   const generateCharacter = async () => {
     // Validate based on input mode
@@ -360,8 +435,12 @@ export default function Home() {
 
     try {
       const requestBody = characterInputMode === "image"
-        ? { imageUrl: inputImageUrl, prompt: characterPrompt || undefined }
-        : { prompt: characterPrompt };
+        ? {
+            imageUrl: inputImageUrl,
+            prompt: characterPrompt || undefined,
+            stylePreset,
+          }
+        : { prompt: characterPrompt, stylePreset };
 
       const response = await fetch("/api/generate-character", {
         method: "POST",
@@ -384,33 +463,48 @@ export default function Home() {
   };
 
   const generateSpriteSheet = async () => {
-    if (!characterImageUrl) return;
+    const referenceImageUrl = getSpriteGenerationReferenceImageUrl();
+    if (!referenceImageUrl) {
+      setError("No reference image is available for sprite generation.");
+      return;
+    }
 
     setError(null);
     setIsGeneratingSpriteSheet(true);
 
     try {
-      // Send parallel requests for walk, jump, attack, and idle sprite sheets
-      const [walkResponse, jumpResponse, attackResponse, idleResponse] = await Promise.all([
+      // Send parallel requests for walk, jump, attack, idle, and cheer sprite sheets
+      const [walkResponse, jumpResponse, attackResponse, idleResponse, cheerResponse] = await Promise.all([
         fetch("/api/generate-sprite-sheet", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ characterImageUrl, type: "walk" }),
+          body: JSON.stringify({
+            characterImageUrl: referenceImageUrl,
+            type: "walk",
+            stylePreset,
+            gridCols: spriteGridCols,
+            gridRows: spriteGridRows,
+          }),
         }),
         fetch("/api/generate-sprite-sheet", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ characterImageUrl, type: "jump" }),
+          body: JSON.stringify({ characterImageUrl: referenceImageUrl, type: "jump", stylePreset, gridCols: spriteGridCols, gridRows: spriteGridRows }),
         }),
         fetch("/api/generate-sprite-sheet", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ characterImageUrl, type: "attack" }),
+          body: JSON.stringify({ characterImageUrl: referenceImageUrl, type: "attack", stylePreset, gridCols: spriteGridCols, gridRows: spriteGridRows }),
         }),
         fetch("/api/generate-sprite-sheet", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ characterImageUrl, type: "idle" }),
+          body: JSON.stringify({ characterImageUrl: referenceImageUrl, type: "idle", stylePreset, gridCols: spriteGridCols, gridRows: spriteGridRows }),
+        }),
+        fetch("/api/generate-sprite-sheet", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ characterImageUrl: referenceImageUrl, type: "cheer", stylePreset, gridCols: spriteGridCols, gridRows: spriteGridRows }),
         }),
       ]);
 
@@ -418,6 +512,7 @@ export default function Home() {
       const jumpData = await jumpResponse.json();
       const attackData = await attackResponse.json();
       const idleData = await idleResponse.json();
+      const cheerData = await cheerResponse.json();
 
       if (!walkResponse.ok) {
         throw new Error(walkData.error || "Failed to generate walk sprite sheet");
@@ -431,12 +526,26 @@ export default function Home() {
       if (!idleResponse.ok) {
         throw new Error(idleData.error || "Failed to generate idle sprite sheet");
       }
+      if (!cheerResponse.ok) {
+        throw new Error(cheerData.error || "Failed to generate cheer sprite sheet");
+      }
 
       setWalkSpriteSheetUrl(walkData.imageUrl);
       setJumpSpriteSheetUrl(jumpData.imageUrl);
       setAttackSpriteSheetUrl(attackData.imageUrl);
       setIdleSpriteSheetUrl(idleData.imageUrl);
-      setCompletedSteps((prev) => new Set([...prev, 1]));
+      setCheerSpriteSheetUrl(cheerData.imageUrl);
+      setWalkGridCols(spriteGridCols);
+      setWalkGridRows(spriteGridRows);
+      setJumpGridCols(spriteGridCols);
+      setJumpGridRows(spriteGridRows);
+      setAttackGridCols(spriteGridCols);
+      setAttackGridRows(spriteGridRows);
+      setIdleGridCols(spriteGridCols);
+      setIdleGridRows(spriteGridRows);
+      setCheerGridCols(spriteGridCols);
+      setCheerGridRows(spriteGridRows);
+      markCompletedSteps(1);
       setCurrentStep(2);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to generate sprite sheets");
@@ -445,10 +554,37 @@ export default function Home() {
     }
   };
 
-  const [regeneratingSpriteSheet, setRegeneratingSpriteSheet] = useState<"walk" | "jump" | "attack" | "idle" | null>(null);
+  type SpriteKind = "walk" | "jump" | "attack" | "idle" | "cheer";
+  const [regeneratingSpriteSheet, setRegeneratingSpriteSheet] = useState<SpriteKind | null>(null);
 
-  const regenerateSpriteSheet = async (type: "walk" | "jump" | "attack" | "idle") => {
-    if (!characterImageUrl) return;
+  const applySingleBgRemovalResult = (
+    type: SpriteKind,
+    data: { imageUrl: string; width: number; height: number }
+  ) => {
+    if (type === "walk") {
+      setWalkBgRemovedUrl(data.imageUrl);
+      setWalkSpriteSheetDimensions({ width: data.width, height: data.height });
+    } else if (type === "jump") {
+      setJumpBgRemovedUrl(data.imageUrl);
+      setJumpSpriteSheetDimensions({ width: data.width, height: data.height });
+    } else if (type === "attack") {
+      setAttackBgRemovedUrl(data.imageUrl);
+      setAttackSpriteSheetDimensions({ width: data.width, height: data.height });
+    } else if (type === "idle") {
+      setIdleBgRemovedUrl(data.imageUrl);
+      setIdleSpriteSheetDimensions({ width: data.width, height: data.height });
+    } else if (type === "cheer") {
+      setCheerBgRemovedUrl(data.imageUrl);
+      setCheerSpriteSheetDimensions({ width: data.width, height: data.height });
+    }
+  };
+
+  const regenerateSpriteSheet = async (type: SpriteKind) => {
+    const referenceImageUrl = getSpriteGenerationReferenceImageUrl();
+    if (!referenceImageUrl) {
+      setError("No reference image is available to regenerate this sprite.");
+      return;
+    }
 
     setError(null);
     setRegeneratingSpriteSheet(type);
@@ -457,7 +593,13 @@ export default function Home() {
       const response = await fetch("/api/generate-sprite-sheet", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ characterImageUrl, type }),
+        body: JSON.stringify({
+          characterImageUrl: referenceImageUrl,
+          type,
+          stylePreset,
+          gridCols: spriteGridCols,
+          gridRows: spriteGridRows,
+        }),
       });
 
       const data = await response.json();
@@ -466,15 +608,33 @@ export default function Home() {
         throw new Error(data.error || `Failed to generate ${type} sprite sheet`);
       }
 
+      const regeneratedSheetUrl = data.imageUrl as string;
+
       if (type === "walk") {
-        setWalkSpriteSheetUrl(data.imageUrl);
+        setWalkSpriteSheetUrl(regeneratedSheetUrl);
       } else if (type === "jump") {
-        setJumpSpriteSheetUrl(data.imageUrl);
+        setJumpSpriteSheetUrl(regeneratedSheetUrl);
       } else if (type === "attack") {
-        setAttackSpriteSheetUrl(data.imageUrl);
+        setAttackSpriteSheetUrl(regeneratedSheetUrl);
       } else if (type === "idle") {
-        setIdleSpriteSheetUrl(data.imageUrl);
+        setIdleSpriteSheetUrl(regeneratedSheetUrl);
+      } else if (type === "cheer") {
+        setCheerSpriteSheetUrl(regeneratedSheetUrl);
       }
+
+      // Keep other animations intact: only remove background for the regenerated sheet.
+      const bgResponse = await fetch("/api/remove-background", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ imageUrl: regeneratedSheetUrl }),
+      });
+      const bgData = await bgResponse.json();
+
+      if (!bgResponse.ok) {
+        throw new Error(bgData.error || `Failed to remove ${type} background`);
+      }
+
+      applySingleBgRemovalResult(type, bgData);
     } catch (err) {
       setError(err instanceof Error ? err.message : `Failed to regenerate ${type} sprite sheet`);
     } finally {
@@ -483,14 +643,14 @@ export default function Home() {
   };
 
   const removeBackground = async () => {
-    if (!walkSpriteSheetUrl || !jumpSpriteSheetUrl || !attackSpriteSheetUrl || !idleSpriteSheetUrl) return;
+    if (!walkSpriteSheetUrl || !jumpSpriteSheetUrl || !attackSpriteSheetUrl || !idleSpriteSheetUrl || !cheerSpriteSheetUrl) return;
 
     setError(null);
     setIsRemovingBg(true);
 
     try {
       // Send parallel requests for all sprite sheets
-      const [walkResponse, jumpResponse, attackResponse, idleResponse] = await Promise.all([
+      const [walkResponse, jumpResponse, attackResponse, idleResponse, cheerResponse] = await Promise.all([
         fetch("/api/remove-background", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -511,12 +671,18 @@ export default function Home() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ imageUrl: idleSpriteSheetUrl }),
         }),
+        fetch("/api/remove-background", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ imageUrl: cheerSpriteSheetUrl }),
+        }),
       ]);
 
       const walkData = await walkResponse.json();
       const jumpData = await jumpResponse.json();
       const attackData = await attackResponse.json();
       const idleData = await idleResponse.json();
+      const cheerData = await cheerResponse.json();
 
       if (!walkResponse.ok) {
         throw new Error(walkData.error || "Failed to remove walk background");
@@ -530,16 +696,21 @@ export default function Home() {
       if (!idleResponse.ok) {
         throw new Error(idleData.error || "Failed to remove idle background");
       }
+      if (!cheerResponse.ok) {
+        throw new Error(cheerData.error || "Failed to remove cheer background");
+      }
 
       setWalkBgRemovedUrl(walkData.imageUrl);
       setJumpBgRemovedUrl(jumpData.imageUrl);
       setAttackBgRemovedUrl(attackData.imageUrl);
       setIdleBgRemovedUrl(idleData.imageUrl);
+      setCheerBgRemovedUrl(cheerData.imageUrl);
       setWalkSpriteSheetDimensions({ width: walkData.width, height: walkData.height });
       setJumpSpriteSheetDimensions({ width: jumpData.width, height: jumpData.height });
       setAttackSpriteSheetDimensions({ width: attackData.width, height: attackData.height });
       setIdleSpriteSheetDimensions({ width: idleData.width, height: idleData.height });
-      setCompletedSteps((prev) => new Set([...prev, 2]));
+      setCheerSpriteSheetDimensions({ width: cheerData.width, height: cheerData.height });
+      markCompletedSteps(2);
       setCurrentStep(3);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to remove background");
@@ -560,7 +731,8 @@ export default function Home() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           characterImageUrl,
-          characterPrompt: characterPrompt || "pixel art game character",
+          characterPrompt: characterPrompt || "game character",
+          stylePreset,
         }),
       });
 
@@ -586,7 +758,7 @@ export default function Home() {
   const [regeneratingLayer, setRegeneratingLayer] = useState<number | null>(null);
 
   const regenerateBackgroundLayer = async (layerNumber: 1 | 2 | 3) => {
-    if (!characterImageUrl || !characterPrompt || !customBackgroundLayers.layer1Url) return;
+    if (!characterImageUrl || !customBackgroundLayers.layer1Url) return;
 
     setError(null);
     setRegeneratingLayer(layerNumber);
@@ -597,7 +769,8 @@ export default function Home() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           characterImageUrl,
-          characterPrompt,
+          characterPrompt: characterPrompt || "game character",
+          stylePreset,
           regenerateLayer: layerNumber,
           existingLayers: customBackgroundLayers,
         }),
@@ -809,6 +982,53 @@ export default function Home() {
     img.src = idleBgRemovedUrl;
   }, [idleBgRemovedUrl, idleVerticalDividers, idleHorizontalDividers]);
 
+  const extractCheerFrames = useCallback(async () => {
+    if (!cheerBgRemovedUrl) return;
+
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+
+    img.onload = () => {
+      const frames: Frame[] = [];
+      const colPositions = [0, ...cheerVerticalDividers, 100];
+      const rowPositions = [0, ...cheerHorizontalDividers, 100];
+
+      for (let row = 0; row < rowPositions.length - 1; row++) {
+        const startY = Math.round((rowPositions[row] / 100) * img.height);
+        const endY = Math.round((rowPositions[row + 1] / 100) * img.height);
+        const frameHeight = endY - startY;
+
+        for (let col = 0; col < colPositions.length - 1; col++) {
+          const startX = Math.round((colPositions[col] / 100) * img.width);
+          const endX = Math.round((colPositions[col + 1] / 100) * img.width);
+          const frameWidth = endX - startX;
+
+          const canvas = document.createElement("canvas");
+          canvas.width = frameWidth;
+          canvas.height = frameHeight;
+          const ctx = canvas.getContext("2d");
+
+          if (ctx) {
+            ctx.drawImage(img, startX, startY, frameWidth, frameHeight, 0, 0, frameWidth, frameHeight);
+            const contentBounds = getContentBounds(ctx, frameWidth, frameHeight);
+            frames.push({
+              dataUrl: canvas.toDataURL("image/png"),
+              x: startX,
+              y: startY,
+              width: frameWidth,
+              height: frameHeight,
+              contentBounds,
+            });
+          }
+        }
+      }
+
+      setCheerExtractedFrames(frames);
+    };
+
+    img.src = cheerBgRemovedUrl;
+  }, [cheerBgRemovedUrl, cheerVerticalDividers, cheerHorizontalDividers]);
+
   // Walk vertical divider drag handling
   const handleWalkVerticalDividerDrag = (index: number, e: React.MouseEvent) => {
     e.preventDefault();
@@ -1017,6 +1237,58 @@ export default function Home() {
     window.addEventListener("mouseup", handleMouseUp);
   };
 
+  // Cheer vertical divider drag handling
+  const handleCheerVerticalDividerDrag = (index: number, e: React.MouseEvent) => {
+    e.preventDefault();
+    const imgRect = cheerSpriteSheetRef.current?.getBoundingClientRect();
+    if (!imgRect) return;
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      const relativeX = moveEvent.clientX - imgRect.left;
+      const percentage = Math.max(0, Math.min(100, (relativeX / imgRect.width) * 100));
+
+      const newPositions = [...cheerVerticalDividers];
+      const minPos = index > 0 ? newPositions[index - 1] + 2 : 2;
+      const maxPos = index < newPositions.length - 1 ? newPositions[index + 1] - 2 : 98;
+      newPositions[index] = Math.max(minPos, Math.min(maxPos, percentage));
+      setCheerVerticalDividers(newPositions);
+    };
+
+    const handleMouseUp = () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+    };
+
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+  };
+
+  // Cheer horizontal divider drag handling
+  const handleCheerHorizontalDividerDrag = (index: number, e: React.MouseEvent) => {
+    e.preventDefault();
+    const imgRect = cheerSpriteSheetRef.current?.getBoundingClientRect();
+    if (!imgRect) return;
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      const relativeY = moveEvent.clientY - imgRect.top;
+      const percentage = Math.max(0, Math.min(100, (relativeY / imgRect.height) * 100));
+
+      const newPositions = [...cheerHorizontalDividers];
+      const minPos = index > 0 ? newPositions[index - 1] + 2 : 2;
+      const maxPos = index < newPositions.length - 1 ? newPositions[index + 1] - 2 : 98;
+      newPositions[index] = Math.max(minPos, Math.min(maxPos, percentage));
+      setCheerHorizontalDividers(newPositions);
+    };
+
+    const handleMouseUp = () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+    };
+
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+  };
+
   // Export functions
   const exportWalkSpriteSheet = () => {
     if (!walkBgRemovedUrl) return;
@@ -1050,6 +1322,14 @@ export default function Home() {
     link.click();
   };
 
+  const exportCheerSpriteSheet = () => {
+    if (!cheerBgRemovedUrl) return;
+    const link = document.createElement("a");
+    link.href = cheerBgRemovedUrl;
+    link.download = "cheer-sprite-sheet.png";
+    link.click();
+  };
+
   const exportAllFrames = () => {
     walkExtractedFrames.forEach((frame, index) => {
       const link = document.createElement("a");
@@ -1075,15 +1355,392 @@ export default function Home() {
       link.download = `idle-frame-${index + 1}.png`;
       link.click();
     });
+    cheerExtractedFrames.forEach((frame, index) => {
+      const link = document.createElement("a");
+      link.href = frame.dataUrl;
+      link.download = `cheer-frame-${index + 1}.png`;
+      link.click();
+    });
   };
 
   const proceedToFrameExtraction = () => {
-    setCompletedSteps((prev) => new Set([...prev, 3]));
+    markCompletedSteps(3);
     setCurrentStep(4);
   };
 
+  const dataUrlToBlob = async (dataUrl: string): Promise<Blob> => {
+    const response = await fetch(dataUrl);
+    return response.blob();
+  };
+
+  const blobToDataUrl = (blob: Blob): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(new Error("Failed to read blob as data URL."));
+      reader.readAsDataURL(blob);
+    });
+
+  const buildFrameFromDataUrl = async (dataUrl: string): Promise<Frame> => {
+    const img = new Image();
+    img.src = dataUrl;
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error("Failed to load frame image from ZIP."));
+    });
+
+    const canvas = document.createElement("canvas");
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      throw new Error("Failed to prepare canvas for imported frame.");
+    }
+
+    ctx.drawImage(img, 0, 0);
+    const contentBounds = getContentBounds(ctx, img.width, img.height);
+
+    return {
+      dataUrl,
+      x: 0,
+      y: 0,
+      width: img.width,
+      height: img.height,
+      contentBounds,
+    };
+  };
+
+  const importZipProject = async (file: File) => {
+    setError(null);
+    setIsImportingZip(true);
+
+    try {
+      const zip = await JSZip.loadAsync(file);
+      const animations = ["walk", "jump", "attack", "idle", "cheer"] as const;
+
+      const loadFrameList = async (animationName: (typeof animations)[number]) => {
+        const regex = new RegExp(`^frames/${animationName}/${animationName}_frame_\\d+\\.png$`);
+        const frameFiles = zip
+          .file(regex)
+          .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
+        const frames: Frame[] = [];
+        for (const frameFile of frameFiles) {
+          const frameBlob = await frameFile.async("blob");
+          const frameDataUrl = await blobToDataUrl(frameBlob);
+          frames.push(await buildFrameFromDataUrl(frameDataUrl));
+        }
+        return frames;
+      };
+
+      const [walkFrames, jumpFrames, attackFrames, idleFrames, cheerFrames] = await Promise.all([
+        loadFrameList("walk"),
+        loadFrameList("jump"),
+        loadFrameList("attack"),
+        loadFrameList("idle"),
+        loadFrameList("cheer"),
+      ]);
+
+      const loadOptionalImageDataUrl = async (paths: string[]) => {
+        for (const path of paths) {
+          const fileEntry = zip.file(path);
+          if (fileEntry) {
+            const imageBlob = await fileEntry.async("blob");
+            return blobToDataUrl(imageBlob);
+          }
+        }
+        return null;
+      };
+
+      const [walkSheet, jumpSheet, attackSheet, idleSheet, cheerSheet] = await Promise.all([
+        loadOptionalImageDataUrl(["original_bg_removed/walk_bg_removed_uncut.png", "sheets/walk_sheet.png"]),
+        loadOptionalImageDataUrl(["original_bg_removed/jump_bg_removed_uncut.png", "sheets/jump_sheet.png"]),
+        loadOptionalImageDataUrl(["original_bg_removed/attack_bg_removed_uncut.png", "sheets/attack_sheet.png"]),
+        loadOptionalImageDataUrl(["original_bg_removed/idle_bg_removed_uncut.png", "sheets/idle_sheet.png"]),
+        loadOptionalImageDataUrl(["original_bg_removed/cheer_bg_removed_uncut.png", "sheets/cheer_sheet.png"]),
+      ]);
+
+      const loadDims = async (dataUrl: string | null) => {
+        if (!dataUrl) return { width: 0, height: 0 };
+        const img = new Image();
+        img.src = dataUrl;
+        await new Promise<void>((resolve, reject) => {
+          img.onload = () => resolve();
+          img.onerror = () => reject(new Error("Failed to read imported sprite sheet dimensions."));
+        });
+        return { width: img.width, height: img.height };
+      };
+
+      const [walkDims, jumpDims, attackDims, idleDims, cheerDims] = await Promise.all([
+        loadDims(walkSheet),
+        loadDims(jumpSheet),
+        loadDims(attackSheet),
+        loadDims(idleSheet),
+        loadDims(cheerSheet),
+      ]);
+
+      setWalkExtractedFrames(walkFrames);
+      setJumpExtractedFrames(jumpFrames);
+      setAttackExtractedFrames(attackFrames);
+      setIdleExtractedFrames(idleFrames);
+      setCheerExtractedFrames(cheerFrames);
+
+      setWalkBgRemovedUrl(walkSheet);
+      setJumpBgRemovedUrl(jumpSheet);
+      setAttackBgRemovedUrl(attackSheet);
+      setIdleBgRemovedUrl(idleSheet);
+      setCheerBgRemovedUrl(cheerSheet);
+
+      setWalkSpriteSheetUrl(walkSheet);
+      setJumpSpriteSheetUrl(jumpSheet);
+      setAttackSpriteSheetUrl(attackSheet);
+      setIdleSpriteSheetUrl(idleSheet);
+      setCheerSpriteSheetUrl(cheerSheet);
+      setCharacterImageUrl(walkSheet || jumpSheet || attackSheet || idleSheet || cheerSheet);
+
+      setWalkSpriteSheetDimensions(walkDims);
+      setJumpSpriteSheetDimensions(jumpDims);
+      setAttackSpriteSheetDimensions(attackDims);
+      setIdleSpriteSheetDimensions(idleDims);
+      setCheerSpriteSheetDimensions(cheerDims);
+
+      const manifestEntry = zip.file("manifest.json");
+      if (manifestEntry) {
+        try {
+          const manifestText = await manifestEntry.async("string");
+          const manifest = JSON.parse(manifestText) as { stylePreset?: string; gifFps?: number };
+          if (
+            manifest.stylePreset &&
+            Object.prototype.hasOwnProperty.call(STYLE_PRESETS, manifest.stylePreset)
+          ) {
+            setStylePreset(manifest.stylePreset as StylePreset);
+          }
+          if (typeof manifest.gifFps === "number" && Number.isFinite(manifest.gifFps)) {
+            setFps(Math.max(1, Math.min(24, Math.round(manifest.gifFps))));
+          }
+        } catch {
+          // Ignore malformed manifest and continue with imported frames.
+        }
+      }
+
+      const hasCoreAnimations =
+        walkFrames.length > 0 &&
+        jumpFrames.length > 0 &&
+        attackFrames.length > 0 &&
+        idleFrames.length > 0;
+
+      if (!hasCoreAnimations) {
+        throw new Error(
+          "ZIP import failed: required frames missing. Need at least walk/jump/attack/idle frame folders."
+        );
+      }
+
+      markCompletedSteps(1, 2, 3, 4);
+      setCurrentStep(4);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to import ZIP.");
+    } finally {
+      setIsImportingZip(false);
+    }
+  };
+
+  const fetchUrlToBlob = async (url: string): Promise<Blob> => {
+    const response = await fetch(url);
+    if (!response.ok) {
+      throw new Error(`Failed to download image: ${url}`);
+    }
+    return response.blob();
+  };
+
+  const addFramesToZip = async (
+    zip: JSZip,
+    animationName: "walk" | "jump" | "attack" | "idle" | "cheer",
+    frames: Frame[]
+  ) => {
+    const frameFolder = zip.folder(`frames/${animationName}`);
+    if (!frameFolder) return;
+
+    const totalDigits = Math.max(3, String(frames.length).length);
+
+    for (let i = 0; i < frames.length; i++) {
+      const frameIndex = String(i + 1).padStart(totalDigits, "0");
+      const frameBlob = await dataUrlToBlob(frames[i].dataUrl);
+      frameFolder.file(`${animationName}_frame_${frameIndex}.png`, frameBlob);
+    }
+  };
+
+  const loadImage = (src: string): Promise<HTMLImageElement> =>
+    new Promise((resolve, reject) => {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error(`Failed to load image: ${src}`));
+      img.src = src;
+    });
+
+  const createGifFromFrames = async (frames: Frame[], exportFps: number): Promise<Blob> => {
+    if (frames.length === 0) {
+      throw new Error("No frames available for GIF export.");
+    }
+
+    const images = await Promise.all(frames.map((frame) => loadImage(frame.dataUrl)));
+    const width = Math.max(...images.map((img) => img.naturalWidth || img.width));
+    const height = Math.max(...images.map((img) => img.naturalHeight || img.height));
+    const delay = Math.max(20, Math.round(1000 / Math.max(1, exportFps)));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      throw new Error("Failed to initialize GIF canvas.");
+    }
+
+    const gif = GIFEncoder();
+
+    for (const image of images) {
+      ctx.clearRect(0, 0, width, height);
+      const drawX = Math.floor((width - image.width) / 2);
+      const drawY = Math.floor((height - image.height) / 2);
+      ctx.drawImage(image, drawX, drawY);
+
+      const imageData = ctx.getImageData(0, 0, width, height);
+      const palette = quantize(imageData.data, 256, {
+        format: "rgba4444",
+        oneBitAlpha: true,
+      });
+      const index = applyPalette(imageData.data, palette, "rgba4444");
+      const transparentIndex = palette.findIndex((color) => color[3] === 0);
+
+      gif.writeFrame(index, width, height, {
+        palette,
+        delay,
+        repeat: 0,
+        dispose: 2,
+        transparent: transparentIndex >= 0,
+        transparentIndex: transparentIndex >= 0 ? transparentIndex : 0,
+      });
+    }
+
+    gif.finish();
+    const bytes = gif.bytes();
+    const arrayBuffer = bytes.buffer.slice(
+      bytes.byteOffset,
+      bytes.byteOffset + bytes.byteLength
+    ) as ArrayBuffer;
+    return new Blob([arrayBuffer], { type: "image/gif" });
+  };
+
+  const downloadAllAsZip = async () => {
+    if (
+      !walkBgRemovedUrl ||
+      !jumpBgRemovedUrl ||
+      !attackBgRemovedUrl ||
+      !idleBgRemovedUrl ||
+      !cheerBgRemovedUrl ||
+      walkExtractedFrames.length === 0 ||
+      jumpExtractedFrames.length === 0 ||
+      attackExtractedFrames.length === 0 ||
+      idleExtractedFrames.length === 0 ||
+      cheerExtractedFrames.length === 0
+    ) {
+      setError("Generate all sprite sheets and extract all frames first.");
+      return;
+    }
+
+    setError(null);
+    setIsExportingZip(true);
+
+    try {
+      const zip = new JSZip();
+
+      const sheetsFolder = zip.folder("sheets");
+      if (!sheetsFolder) {
+        throw new Error("Failed to initialize ZIP folder.");
+      }
+      const originalBgRemovedFolder = zip.folder("original_bg_removed");
+      if (!originalBgRemovedFolder) {
+        throw new Error("Failed to initialize ZIP folder.");
+      }
+      const animationsFolder = zip.folder("animations");
+      if (!animationsFolder) {
+        throw new Error("Failed to initialize ZIP folder.");
+      }
+
+      const [walkSheetBlob, jumpSheetBlob, attackSheetBlob, idleSheetBlob, cheerSheetBlob] = await Promise.all([
+        fetchUrlToBlob(walkBgRemovedUrl),
+        fetchUrlToBlob(jumpBgRemovedUrl),
+        fetchUrlToBlob(attackBgRemovedUrl),
+        fetchUrlToBlob(idleBgRemovedUrl),
+        fetchUrlToBlob(cheerBgRemovedUrl),
+      ]);
+
+      sheetsFolder.file("walk_sheet.png", walkSheetBlob);
+      sheetsFolder.file("jump_sheet.png", jumpSheetBlob);
+      sheetsFolder.file("attack_sheet.png", attackSheetBlob);
+      sheetsFolder.file("idle_sheet.png", idleSheetBlob);
+      sheetsFolder.file("cheer_sheet.png", cheerSheetBlob);
+
+      originalBgRemovedFolder.file("walk_bg_removed_uncut.png", walkSheetBlob);
+      originalBgRemovedFolder.file("jump_bg_removed_uncut.png", jumpSheetBlob);
+      originalBgRemovedFolder.file("attack_bg_removed_uncut.png", attackSheetBlob);
+      originalBgRemovedFolder.file("idle_bg_removed_uncut.png", idleSheetBlob);
+      originalBgRemovedFolder.file("cheer_bg_removed_uncut.png", cheerSheetBlob);
+
+      await addFramesToZip(zip, "walk", walkExtractedFrames);
+      await addFramesToZip(zip, "jump", jumpExtractedFrames);
+      await addFramesToZip(zip, "attack", attackExtractedFrames);
+      await addFramesToZip(zip, "idle", idleExtractedFrames);
+      await addFramesToZip(zip, "cheer", cheerExtractedFrames);
+
+      const [walkGif, jumpGif, attackGif, idleGif, cheerGif] = await Promise.all([
+        createGifFromFrames(walkExtractedFrames, fps),
+        createGifFromFrames(jumpExtractedFrames, fps),
+        createGifFromFrames(attackExtractedFrames, fps),
+        createGifFromFrames(idleExtractedFrames, fps),
+        createGifFromFrames(cheerExtractedFrames, fps),
+      ]);
+
+      animationsFolder.file("walk.gif", walkGif);
+      animationsFolder.file("jump.gif", jumpGif);
+      animationsFolder.file("attack.gif", attackGif);
+      animationsFolder.file("idle.gif", idleGif);
+      animationsFolder.file("cheer.gif", cheerGif);
+
+      const manifest = {
+        createdAt: new Date().toISOString(),
+        stylePreset,
+        gifFps: fps,
+        animations: {
+          walk: walkExtractedFrames.length,
+          jump: jumpExtractedFrames.length,
+          attack: attackExtractedFrames.length,
+          idle: idleExtractedFrames.length,
+          cheer: cheerExtractedFrames.length,
+        },
+      };
+      zip.file("manifest.json", JSON.stringify(manifest, null, 2));
+
+      const zipBlob = await zip.generateAsync({ type: "blob" });
+      const url = URL.createObjectURL(zipBlob);
+      const link = document.createElement("a");
+      const now = new Date();
+      const timestamp =
+        `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}` +
+        `_${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}${String(now.getSeconds()).padStart(2, "0")}`;
+      link.href = url;
+      link.download = `sprite_export_${timestamp}.zip`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to export ZIP.");
+    } finally {
+      setIsExportingZip(false);
+    }
+  };
+
   const proceedToSandbox = () => {
-    setCompletedSteps((prev) => new Set([...prev, 4, 5]));
+    markCompletedSteps(4, 5);
     setCurrentStep(6);
   };
 
@@ -1094,7 +1751,7 @@ export default function Home() {
           <FalLogo size={36} />
           <h1>Sprite Sheet Creator</h1>
         </div>
-        <p>Create pixel art sprite sheets using fal.ai</p>
+        <p>Create sprite sheets in multiple visual styles using fal.ai</p>
       </header>
 
       {/* Steps indicator */}
@@ -1139,6 +1796,78 @@ export default function Home() {
             </button>
           </div>
 
+          <div className="input-group" style={{ marginBottom: "1rem" }}>
+            <label htmlFor="stylePreset">Visual Style</label>
+            <select
+              id="stylePreset"
+              className="text-input"
+              value={stylePreset}
+              onChange={(e) => setStylePreset(e.target.value as StylePreset)}
+            >
+              {stylePresetEntries.map(([key, config]) => (
+                <option key={key} value={key}>
+                  {config.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="input-group" style={{ marginBottom: "1rem" }}>
+            <label>Sprite Sheet Layout</label>
+            <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+              <label htmlFor="spriteGridCols" style={{ margin: 0 }}>Columns</label>
+              <input
+                id="spriteGridCols"
+                type="number"
+                className="frame-count-input"
+                min={1}
+                max={8}
+                value={spriteGridCols}
+                onChange={(e) => setSpriteGridCols(Math.max(1, Math.min(8, parseInt(e.target.value) || 2)))}
+              />
+              <label htmlFor="spriteGridRows" style={{ margin: 0 }}>Rows</label>
+              <input
+                id="spriteGridRows"
+                type="number"
+                className="frame-count-input"
+                min={1}
+                max={8}
+                value={spriteGridRows}
+                onChange={(e) => setSpriteGridRows(Math.max(1, Math.min(8, parseInt(e.target.value) || 2)))}
+              />
+              <span style={{ color: "var(--text-tertiary)", fontSize: "0.875rem" }}>
+                ({spriteGridCols * spriteGridRows} frames per animation)
+              </span>
+            </div>
+          </div>
+
+          <div className="input-group" style={{ marginBottom: "1rem" }}>
+            <label>Continue From Previous Export</label>
+            <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+              <label htmlFor="zipImport" className="btn btn-secondary" style={{ cursor: "pointer" }}>
+                {isImportingZip ? "Importing ZIP..." : "Import ZIP"}
+              </label>
+              <input
+                id="zipImport"
+                type="file"
+                accept=".zip,application/zip"
+                style={{ display: "none" }}
+                disabled={isImportingZip}
+                onChange={async (e) => {
+                  const inputEl = e.currentTarget;
+                  const file = inputEl.files?.[0];
+                  if (file) {
+                    await importZipProject(file);
+                    inputEl.value = "";
+                  }
+                }}
+              />
+              <span style={{ color: "var(--text-tertiary)", fontSize: "0.875rem" }}>
+                Load a previously exported ZIP and continue from frame extraction.
+              </span>
+            </div>
+          </div>
+
           {characterInputMode === "text" ? (
             <div className="input-group">
               <label htmlFor="prompt">Character Prompt</label>
@@ -1147,7 +1876,7 @@ export default function Home() {
                 className="text-input"
                 rows={3}
                 spellCheck={false}
-                placeholder="Describe your pixel art character (e.g., 'pixel art knight with sword and shield, medieval armor, 32-bit style')"
+                placeholder="Describe your character (e.g., 'cute hedgehog with orange tie, friendly mascot')"
                 value={characterPrompt}
                 onChange={(e) => setCharacterPrompt(e.target.value)}
               />
@@ -1267,7 +1996,7 @@ export default function Home() {
                   className="text-input"
                   rows={2}
                   spellCheck={false}
-                  placeholder="Any additional instructions for the pixel art conversion..."
+                  placeholder="Optional extra instructions for this style..."
                   value={characterPrompt}
                   onChange={(e) => setCharacterPrompt(e.target.value)}
                 />
@@ -1288,7 +2017,7 @@ export default function Home() {
               {isGeneratingCharacter
                 ? "Generating..."
                 : characterInputMode === "image"
-                ? "Convert to Pixel Art"
+                ? `Convert to ${currentStyle.label}`
                 : "Generate Character"}
             </button>
           </div>
@@ -1298,7 +2027,7 @@ export default function Home() {
               <FalSpinner />
               <span className="loading-text">
                 {characterInputMode === "image"
-                  ? "Converting to pixel art..."
+                  ? `Converting to ${currentStyle.label}...`
                   : "Generating your character..."}
               </span>
             </div>
@@ -1347,12 +2076,14 @@ export default function Home() {
           </h2>
 
           <p className="description-text">
-            Walk, jump, and attack sprite sheets have been generated. If poses don&apos;t look right, try regenerating.
+            Walk, jump, attack, idle, and cheer sprite sheets have been generated. If poses don&apos;t look right, try regenerating.
           </p>
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "1rem", marginBottom: "1rem" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "1rem", marginBottom: "1rem" }}>
             <div>
-              <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>Walk (4 frames)</h4>
+              <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>
+                Walk ({spriteGridCols * spriteGridRows} frames)
+              </h4>
               {walkSpriteSheetUrl && (
                 <div className="image-preview" style={{ margin: 0, opacity: regeneratingSpriteSheet === "walk" ? 0.5 : 1 }}>
                   <img src={walkSpriteSheetUrl} alt="Walk sprite sheet" />
@@ -1368,7 +2099,9 @@ export default function Home() {
               </button>
             </div>
             <div>
-              <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>Jump (4 frames)</h4>
+              <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>
+                Jump ({spriteGridCols * spriteGridRows} frames)
+              </h4>
               {jumpSpriteSheetUrl && (
                 <div className="image-preview" style={{ margin: 0, opacity: regeneratingSpriteSheet === "jump" ? 0.5 : 1 }}>
                   <img src={jumpSpriteSheetUrl} alt="Jump sprite sheet" />
@@ -1384,7 +2117,9 @@ export default function Home() {
               </button>
             </div>
             <div>
-              <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>Attack (4 frames)</h4>
+              <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>
+                Attack ({spriteGridCols * spriteGridRows} frames)
+              </h4>
               {attackSpriteSheetUrl && (
                 <div className="image-preview" style={{ margin: 0, opacity: regeneratingSpriteSheet === "attack" ? 0.5 : 1 }}>
                   <img src={attackSpriteSheetUrl} alt="Attack sprite sheet" />
@@ -1400,7 +2135,9 @@ export default function Home() {
               </button>
             </div>
             <div>
-              <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>Idle (4 frames)</h4>
+              <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>
+                Idle ({spriteGridCols * spriteGridRows} frames)
+              </h4>
               {idleSpriteSheetUrl && (
                 <div className="image-preview" style={{ margin: 0, opacity: regeneratingSpriteSheet === "idle" ? 0.5 : 1 }}>
                   <img src={idleSpriteSheetUrl} alt="Idle sprite sheet" />
@@ -1413,6 +2150,24 @@ export default function Home() {
                 style={{ fontSize: "0.75rem", padding: "0.25rem 0.5rem", marginTop: "0.5rem", width: "100%" }}
               >
                 {regeneratingSpriteSheet === "idle" ? "Regenerating..." : "Regen Idle"}
+              </button>
+            </div>
+            <div>
+              <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>
+                Cheer ({spriteGridCols * spriteGridRows} frames)
+              </h4>
+              {cheerSpriteSheetUrl && (
+                <div className="image-preview" style={{ margin: 0, opacity: regeneratingSpriteSheet === "cheer" ? 0.5 : 1 }}>
+                  <img src={cheerSpriteSheetUrl} alt="Cheer sprite sheet" />
+                </div>
+              )}
+              <button
+                className="btn btn-secondary"
+                onClick={() => regenerateSpriteSheet("cheer")}
+                disabled={isGeneratingSpriteSheet || regeneratingSpriteSheet !== null || isRemovingBg}
+                style={{ fontSize: "0.75rem", padding: "0.25rem 0.5rem", marginTop: "0.5rem", width: "100%" }}
+              >
+                {regeneratingSpriteSheet === "cheer" ? "Regenerating..." : "Regen Cheer"}
               </button>
             </div>
           </div>
@@ -1440,7 +2195,7 @@ export default function Home() {
             <button
               className="btn btn-success"
               onClick={removeBackground}
-              disabled={isRemovingBg || isGeneratingSpriteSheet || !walkSpriteSheetUrl || !jumpSpriteSheetUrl || !attackSpriteSheetUrl}
+              disabled={isRemovingBg || isGeneratingSpriteSheet || !walkSpriteSheetUrl || !jumpSpriteSheetUrl || !attackSpriteSheetUrl || !idleSpriteSheetUrl || !cheerSpriteSheetUrl}
             >
               {isRemovingBg ? "Removing Backgrounds..." : "Remove Backgrounds →"}
             </button>
@@ -1467,7 +2222,7 @@ export default function Home() {
             Backgrounds have been removed. Now let&apos;s extract the individual frames.
           </p>
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "1rem", marginBottom: "1rem" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "1rem", marginBottom: "1rem" }}>
             <div>
               <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>Walk Cycle</h4>
               {walkBgRemovedUrl && (
@@ -1497,6 +2252,14 @@ export default function Home() {
               {idleBgRemovedUrl && (
                 <div className="image-preview" style={{ margin: 0 }}>
                   <img src={idleBgRemovedUrl} alt="Idle sprite sheet with background removed" />
+                </div>
+              )}
+            </div>
+            <div>
+              <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>Cheer</h4>
+              {cheerBgRemovedUrl && (
+                <div className="image-preview" style={{ margin: 0 }}>
+                  <img src={cheerBgRemovedUrl} alt="Cheer sprite sheet with background removed" />
                 </div>
               )}
             </div>
@@ -1550,6 +2313,12 @@ export default function Home() {
               onClick={() => setActiveSheet("idle")}
             >
               Idle
+            </button>
+            <button
+              className={`btn ${activeSheet === "cheer" ? "btn-primary" : "btn-secondary"}`}
+              onClick={() => setActiveSheet("cheer")}
+            >
+              Cheer
             </button>
           </div>
 
@@ -1857,14 +2626,104 @@ export default function Home() {
             </>
           )}
 
+          {/* Cheer frame extraction */}
+          {activeSheet === "cheer" && (
+            <>
+              <div className="frame-controls">
+                <label htmlFor="cheerGridCols">Columns:</label>
+                <input
+                  id="cheerGridCols"
+                  type="number"
+                  className="frame-count-input"
+                  min={1}
+                  max={8}
+                  value={cheerGridCols}
+                  onChange={(e) => setCheerGridCols(Math.max(1, Math.min(8, parseInt(e.target.value) || 2)))}
+                />
+                <label htmlFor="cheerGridRows" style={{ marginLeft: "1rem" }}>Rows:</label>
+                <input
+                  id="cheerGridRows"
+                  type="number"
+                  className="frame-count-input"
+                  min={1}
+                  max={8}
+                  value={cheerGridRows}
+                  onChange={(e) => setCheerGridRows(Math.max(1, Math.min(8, parseInt(e.target.value) || 2)))}
+                />
+                <span style={{ marginLeft: "1rem", color: "var(--text-tertiary)", fontSize: "0.875rem" }}>
+                  ({cheerGridCols * cheerGridRows} frames)
+                </span>
+              </div>
+
+              {cheerBgRemovedUrl && (
+                <div className="frame-extractor">
+                  <div className="sprite-sheet-container">
+                    <img
+                      ref={cheerSpriteSheetRef}
+                      src={cheerBgRemovedUrl}
+                      alt="Cheer sprite sheet"
+                      onLoad={(e) => {
+                        const img = e.target as HTMLImageElement;
+                        setCheerSpriteSheetDimensions({ width: img.naturalWidth, height: img.naturalHeight });
+                      }}
+                    />
+                    <div className="divider-overlay">
+                      {cheerVerticalDividers.map((pos, index) => (
+                        <div
+                          key={`cv-${index}`}
+                          className="divider-line divider-vertical"
+                          style={{ left: `${pos}%` }}
+                          onMouseDown={(e) => handleCheerVerticalDividerDrag(index, e)}
+                        />
+                      ))}
+                      {cheerHorizontalDividers.map((pos, index) => (
+                        <div
+                          key={`ch-${index}`}
+                          className="divider-line divider-horizontal"
+                          style={{ top: `${pos}%` }}
+                          onMouseDown={(e) => handleCheerHorizontalDividerDrag(index, e)}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {cheerExtractedFrames.length > 0 && (
+                <div className="frames-preview">
+                  {cheerExtractedFrames.map((frame, index) => (
+                    <div key={index} className="frame-thumb">
+                      <img src={frame.dataUrl} alt={`Cheer frame ${index + 1}`} />
+                      <div className="frame-label">Cheer {index + 1}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+
           <div className="button-group">
             <button className="btn btn-secondary" onClick={() => setCurrentStep(3)}>
               ← Back
             </button>
             <button
+              className="btn btn-primary"
+              onClick={downloadAllAsZip}
+              disabled={
+                isExportingZip ||
+                walkExtractedFrames.length === 0 ||
+                jumpExtractedFrames.length === 0 ||
+                attackExtractedFrames.length === 0 ||
+                idleExtractedFrames.length === 0 ||
+                cheerExtractedFrames.length === 0
+              }
+            >
+              {isExportingZip ? "Preparing ZIP..." : "Download All (ZIP)"}
+            </button>
+            <button
               className="btn btn-success"
               onClick={proceedToSandbox}
-              disabled={walkExtractedFrames.length === 0 || jumpExtractedFrames.length === 0 || attackExtractedFrames.length === 0 || idleExtractedFrames.length === 0}
+              disabled={walkExtractedFrames.length === 0 || jumpExtractedFrames.length === 0 || attackExtractedFrames.length === 0 || idleExtractedFrames.length === 0 || cheerExtractedFrames.length === 0}
             >
               Try in Sandbox →
             </button>
@@ -1965,6 +2824,17 @@ export default function Home() {
                 ))}
               </div>
             </div>
+            <div>
+              <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>Cheer Frames</h4>
+              <div className="frames-preview" style={{ margin: 0, justifyContent: "flex-start" }}>
+                {cheerExtractedFrames.map((frame, index) => (
+                  <div key={index} className="frame-thumb">
+                    <img src={frame.dataUrl} alt={`Cheer ${index + 1}`} />
+                    <div className="frame-label">{index + 1}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
 
           <div className="export-section">
@@ -1982,6 +2852,9 @@ export default function Home() {
               <button className="btn btn-primary" onClick={exportIdleSpriteSheet}>
                 Idle Sheet
               </button>
+              <button className="btn btn-primary" onClick={exportCheerSpriteSheet}>
+                Cheer Sheet
+              </button>
               <button className="btn btn-secondary" onClick={exportAllFrames}>
                 All Frames
               </button>
@@ -1995,7 +2868,7 @@ export default function Home() {
             <button
               className="btn btn-success"
               onClick={() => {
-                setCompletedSteps((prev) => new Set([...prev, 5]));
+                markCompletedSteps(5);
                 setCurrentStep(6);
               }}
             >
@@ -2014,7 +2887,7 @@ export default function Home() {
           </h2>
 
           <p className="description-text">
-            Walk, jump, and attack with your character! Use the keyboard to control movement.
+            Walk, jump, attack, and cheer with your character! Use the keyboard to control movement.
           </p>
 
           {/* Background mode tabs */}
@@ -2123,14 +2996,17 @@ export default function Home() {
                 jumpFrames={jumpExtractedFrames}
                 attackFrames={attackExtractedFrames}
                 idleFrames={idleExtractedFrames}
+                cheerFrames={cheerExtractedFrames}
                 fps={fps}
                 customBackgroundLayers={backgroundMode === "custom" ? customBackgroundLayers : undefined}
+                imageSmoothingEnabled={currentStyle.sandboxImageSmoothing}
+                attackScaleBoost={currentStyle.attackScaleBoost}
               />
             </Suspense>
           </div>
 
           <div className="keyboard-hint" style={{ marginTop: "1rem" }}>
-            <kbd>A</kbd>/<kbd>←</kbd> walk left | <kbd>D</kbd>/<kbd>→</kbd> walk right | <kbd>W</kbd>/<kbd>↑</kbd> jump | <kbd>J</kbd> attack
+            <kbd>A</kbd>/<kbd>←</kbd> walk left | <kbd>D</kbd>/<kbd>→</kbd> walk right | <kbd>W</kbd>/<kbd>↑</kbd> jump | <kbd>J</kbd> attack | <kbd>H</kbd> cheer
           </div>
 
           <div className="animation-controls" style={{ marginTop: "1rem" }}>
@@ -2151,6 +3027,9 @@ export default function Home() {
             <button className="btn btn-secondary" onClick={() => setCurrentStep(4)}>
               ← Back to Frame Extraction
             </button>
+            <button className="btn btn-secondary" onClick={() => setCurrentStep(2)}>
+              Back to Sprite Sheets
+            </button>
             <button className="btn btn-secondary" onClick={() => {
               // Reset everything
               setCurrentStep(1);
@@ -2160,17 +3039,23 @@ export default function Home() {
               setJumpSpriteSheetUrl(null);
               setAttackSpriteSheetUrl(null);
               setIdleSpriteSheetUrl(null);
+              setCheerSpriteSheetUrl(null);
               setWalkBgRemovedUrl(null);
               setJumpBgRemovedUrl(null);
               setAttackBgRemovedUrl(null);
               setIdleBgRemovedUrl(null);
+              setCheerBgRemovedUrl(null);
               setWalkExtractedFrames([]);
               setJumpExtractedFrames([]);
               setAttackExtractedFrames([]);
               setIdleExtractedFrames([]);
+              setCheerExtractedFrames([]);
               setCharacterPrompt("");
               setInputImageUrl("");
               setCharacterInputMode("text");
+              setSpriteGridCols(2);
+              setSpriteGridRows(2);
+              setStylePreset(DEFAULT_STYLE_PRESET);
               setBackgroundMode("default");
               setCustomBackgroundLayers({ layer1Url: null, layer2Url: null, layer3Url: null });
             }}>

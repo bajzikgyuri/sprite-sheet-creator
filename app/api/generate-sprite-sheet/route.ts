@@ -16,9 +16,9 @@ const SPRITE_MOTION_GUIDANCE: Record<SpriteType, string> = {
   attack:
     "A complete attack cycle that fits the character. Include wind-up, execution, peak impact, and recovery.",
   idle:
-    "A subtle idle breathing cycle with gentle motion. Keep it calm and loopable, avoid dramatic movement.",
+    "A subtle waiting cycle while the character holds a phone in hand, ready to make a call. Keep movement calm, minimal, and loopable.",
   cheer:
-    "A joyful cheering cycle. Include raised arms or celebratory gesture, excited expression, and loopable upbeat motion.",
+    "A phone-call cycle where the character is actively talking with a phone held to the ear. Include natural talking gestures and loopable conversational motion.",
 };
 
 const clampGridValue = (value: unknown, fallback: number) => {

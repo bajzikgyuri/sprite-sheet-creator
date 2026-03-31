@@ -1,5 +1,6 @@
 export type StylePreset =
   | "pixel-art"
+  | "preserve-original"
   | "hedgehog-match"
   | "soft-3d"
   | "cartoon"
@@ -31,6 +32,19 @@ export const STYLE_PRESETS: Record<StylePreset, StylePresetConfig> = {
       "Pixel art, 32-bit retro game aesthetic, matching the character style.",
     sandboxImageSmoothing: false,
     attackScaleBoost: 1.35,
+  },
+  "preserve-original": {
+    label: "Original Style (No Override)",
+    characterTextInstruction:
+      "Generate a single full-body character centered on a plain white background, preserving a natural consistent visual style suitable for sprite animation.",
+    characterImageInstruction:
+      "Keep the uploaded image's visual style exactly as-is. Do not apply any style transformation, redesign, or rendering change. Preserve original colors, line quality, textures, and shading.",
+    spriteStyleInstruction:
+      "Preserve the exact visual style of the reference image. Do not apply any style override. Keep the same rendering language, textures, colors, and shading in every frame. Character faces right.",
+    backgroundStyleInstruction:
+      "Match the same visual language as the character reference image without introducing a new style.",
+    sandboxImageSmoothing: true,
+    attackScaleBoost: 1,
   },
   "hedgehog-match": {
     label: "Hedgehog Match (Exact)",

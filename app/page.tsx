@@ -32,6 +32,16 @@ const FalSpinner = ({ size = 48 }: { size?: number }) => (
 );
 
 type Step = 1 | 2 | 3 | 4 | 5 | 6;
+type SpriteKind = "walk" | "jump" | "attack" | "idle" | "cheer";
+
+const SPRITE_KINDS: SpriteKind[] = ["walk", "jump", "attack", "idle", "cheer"];
+const SPRITE_LABELS: Record<SpriteKind, string> = {
+  walk: "Walk",
+  jump: "Jump",
+  attack: "Attack",
+  idle: "Phone Wait",
+  cheer: "Phone Call",
+};
 
 interface BoundingBox {
   x: number;
@@ -103,6 +113,7 @@ export default function Home() {
   const [isGeneratingCharacter, setIsGeneratingCharacter] = useState(false);
   const [spriteGridCols, setSpriteGridCols] = useState(2);
   const [spriteGridRows, setSpriteGridRows] = useState(2);
+  const [selectedSpriteTypes, setSelectedSpriteTypes] = useState<SpriteKind[]>(SPRITE_KINDS);
 
   // Step 2: Sprite sheet generation (walk + jump + attack + idle + cheer)
   const [walkSpriteSheetUrl, setWalkSpriteSheetUrl] = useState<string | null>(null);
@@ -403,9 +414,12 @@ export default function Home() {
   };
 
   const currentStyle = STYLE_PRESETS[stylePreset];
+  const step1ReferenceImageUrl =
+    characterImageUrl || (characterInputMode === "image" ? inputImageUrl : null);
 
   const getSpriteGenerationReferenceImageUrl = () =>
     characterImageUrl ||
+    inputImageUrl ||
     walkBgRemovedUrl ||
     walkSpriteSheetUrl ||
     jumpBgRemovedUrl ||
@@ -417,6 +431,58 @@ export default function Home() {
     cheerBgRemovedUrl ||
     cheerSpriteSheetUrl ||
     null;
+  const selectedSpriteSet = new Set(selectedSpriteTypes);
+  const selectedSpriteLabelList = selectedSpriteTypes.map((type) => SPRITE_LABELS[type]).join(", ");
+  const spriteSheetUrlsByType: Record<SpriteKind, string | null> = {
+    walk: walkSpriteSheetUrl,
+    jump: jumpSpriteSheetUrl,
+    attack: attackSpriteSheetUrl,
+    idle: idleSpriteSheetUrl,
+    cheer: cheerSpriteSheetUrl,
+  };
+  const bgRemovedUrlsByType: Record<SpriteKind, string | null> = {
+    walk: walkBgRemovedUrl,
+    jump: jumpBgRemovedUrl,
+    attack: attackBgRemovedUrl,
+    idle: idleBgRemovedUrl,
+    cheer: cheerBgRemovedUrl,
+  };
+  const extractedFramesByType: Record<SpriteKind, Frame[]> = {
+    walk: walkExtractedFrames,
+    jump: jumpExtractedFrames,
+    attack: attackExtractedFrames,
+    idle: idleExtractedFrames,
+    cheer: cheerExtractedFrames,
+  };
+  const hasAllSelectedSpriteSheets = selectedSpriteTypes.every(
+    (type) => Boolean(spriteSheetUrlsByType[type])
+  );
+  const hasAllSelectedBgRemovedSheets = selectedSpriteTypes.every(
+    (type) => Boolean(bgRemovedUrlsByType[type])
+  );
+  const hasAllSelectedExtractedFrames = selectedSpriteTypes.every(
+    (type) => extractedFramesByType[type].length > 0
+  );
+
+  const toggleSpriteSelection = (type: SpriteKind) => {
+    setSelectedSpriteTypes((prev) => {
+      const nextSet = new Set(prev);
+      if (nextSet.has(type)) {
+        if (nextSet.size === 1) return prev;
+        nextSet.delete(type);
+      } else {
+        nextSet.add(type);
+      }
+      return SPRITE_KINDS.filter((kind) => nextSet.has(kind));
+    });
+  };
+
+  useEffect(() => {
+    if (selectedSpriteTypes.length === 0) return;
+    if (!selectedSpriteTypes.includes(activeSheet)) {
+      setActiveSheet(selectedSpriteTypes[0]);
+    }
+  }, [activeSheet, selectedSpriteTypes]);
 
   // API calls
   const generateCharacter = async () => {
@@ -463,78 +529,61 @@ export default function Home() {
   };
 
   const generateSpriteSheet = async () => {
+    if (selectedSpriteTypes.length === 0) {
+      setError("Select at least one sprite sheet type.");
+      return;
+    }
+
     const referenceImageUrl = getSpriteGenerationReferenceImageUrl();
     if (!referenceImageUrl) {
       setError("No reference image is available for sprite generation.");
       return;
     }
 
+    if (!characterImageUrl) {
+      setCharacterImageUrl(referenceImageUrl);
+    }
+
     setError(null);
     setIsGeneratingSpriteSheet(true);
 
     try {
-      // Send parallel requests for walk, jump, attack, idle, and cheer sprite sheets
-      const [walkResponse, jumpResponse, attackResponse, idleResponse, cheerResponse] = await Promise.all([
-        fetch("/api/generate-sprite-sheet", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            characterImageUrl: referenceImageUrl,
-            type: "walk",
-            stylePreset,
-            gridCols: spriteGridCols,
-            gridRows: spriteGridRows,
-          }),
-        }),
-        fetch("/api/generate-sprite-sheet", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ characterImageUrl: referenceImageUrl, type: "jump", stylePreset, gridCols: spriteGridCols, gridRows: spriteGridRows }),
-        }),
-        fetch("/api/generate-sprite-sheet", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ characterImageUrl: referenceImageUrl, type: "attack", stylePreset, gridCols: spriteGridCols, gridRows: spriteGridRows }),
-        }),
-        fetch("/api/generate-sprite-sheet", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ characterImageUrl: referenceImageUrl, type: "idle", stylePreset, gridCols: spriteGridCols, gridRows: spriteGridRows }),
-        }),
-        fetch("/api/generate-sprite-sheet", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ characterImageUrl: referenceImageUrl, type: "cheer", stylePreset, gridCols: spriteGridCols, gridRows: spriteGridRows }),
-        }),
-      ]);
+      const generatedSheets = await Promise.all(
+        selectedSpriteTypes.map(async (type) => {
+          const response = await fetch("/api/generate-sprite-sheet", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              characterImageUrl: referenceImageUrl,
+              type,
+              stylePreset,
+              gridCols: spriteGridCols,
+              gridRows: spriteGridRows,
+            }),
+          });
 
-      const walkData = await walkResponse.json();
-      const jumpData = await jumpResponse.json();
-      const attackData = await attackResponse.json();
-      const idleData = await idleResponse.json();
-      const cheerData = await cheerResponse.json();
+          const data = await response.json();
+          if (!response.ok) {
+            throw new Error(data.error || `Failed to generate ${SPRITE_LABELS[type]} sprite sheet`);
+          }
+          return { type, imageUrl: data.imageUrl as string };
+        })
+      );
 
-      if (!walkResponse.ok) {
-        throw new Error(walkData.error || "Failed to generate walk sprite sheet");
-      }
-      if (!jumpResponse.ok) {
-        throw new Error(jumpData.error || "Failed to generate jump sprite sheet");
-      }
-      if (!attackResponse.ok) {
-        throw new Error(attackData.error || "Failed to generate attack sprite sheet");
-      }
-      if (!idleResponse.ok) {
-        throw new Error(idleData.error || "Failed to generate idle sprite sheet");
-      }
-      if (!cheerResponse.ok) {
-        throw new Error(cheerData.error || "Failed to generate cheer sprite sheet");
+      for (const sheet of generatedSheets) {
+        if (sheet.type === "walk") {
+          setWalkSpriteSheetUrl(sheet.imageUrl);
+        } else if (sheet.type === "jump") {
+          setJumpSpriteSheetUrl(sheet.imageUrl);
+        } else if (sheet.type === "attack") {
+          setAttackSpriteSheetUrl(sheet.imageUrl);
+        } else if (sheet.type === "idle") {
+          setIdleSpriteSheetUrl(sheet.imageUrl);
+        } else if (sheet.type === "cheer") {
+          setCheerSpriteSheetUrl(sheet.imageUrl);
+        }
       }
 
-      setWalkSpriteSheetUrl(walkData.imageUrl);
-      setJumpSpriteSheetUrl(jumpData.imageUrl);
-      setAttackSpriteSheetUrl(attackData.imageUrl);
-      setIdleSpriteSheetUrl(idleData.imageUrl);
-      setCheerSpriteSheetUrl(cheerData.imageUrl);
       setWalkGridCols(spriteGridCols);
       setWalkGridRows(spriteGridRows);
       setJumpGridCols(spriteGridCols);
@@ -548,13 +597,12 @@ export default function Home() {
       markCompletedSteps(1);
       setCurrentStep(2);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to generate sprite sheets");
+      setError(err instanceof Error ? err.message : "Failed to generate selected sprite sheets");
     } finally {
       setIsGeneratingSpriteSheet(false);
     }
   };
 
-  type SpriteKind = "walk" | "jump" | "attack" | "idle" | "cheer";
   const [regeneratingSpriteSheet, setRegeneratingSpriteSheet] = useState<SpriteKind | null>(null);
 
   const applySingleBgRemovalResult = (
@@ -580,6 +628,11 @@ export default function Home() {
   };
 
   const regenerateSpriteSheet = async (type: SpriteKind) => {
+    if (!selectedSpriteSet.has(type)) {
+      setError(`${SPRITE_LABELS[type]} is not selected for generation.`);
+      return;
+    }
+
     const referenceImageUrl = getSpriteGenerationReferenceImageUrl();
     if (!referenceImageUrl) {
       setError("No reference image is available to regenerate this sprite.");
@@ -605,7 +658,7 @@ export default function Home() {
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.error || `Failed to generate ${type} sprite sheet`);
+        throw new Error(data.error || `Failed to generate ${SPRITE_LABELS[type]} sprite sheet`);
       }
 
       const regeneratedSheetUrl = data.imageUrl as string;
@@ -631,7 +684,7 @@ export default function Home() {
       const bgData = await bgResponse.json();
 
       if (!bgResponse.ok) {
-        throw new Error(bgData.error || `Failed to remove ${type} background`);
+        throw new Error(bgData.error || `Failed to remove ${SPRITE_LABELS[type]} background`);
       }
 
       applySingleBgRemovalResult(type, bgData);
@@ -643,73 +696,50 @@ export default function Home() {
   };
 
   const removeBackground = async () => {
-    if (!walkSpriteSheetUrl || !jumpSpriteSheetUrl || !attackSpriteSheetUrl || !idleSpriteSheetUrl || !cheerSpriteSheetUrl) return;
+    if (selectedSpriteTypes.length === 0) {
+      setError("Select at least one sprite sheet type.");
+      return;
+    }
+
+    const missingSprite = selectedSpriteTypes.find((type) => !spriteSheetUrlsByType[type]);
+    if (missingSprite) {
+      setError(`Missing generated sprite sheet: ${SPRITE_LABELS[missingSprite]}.`);
+      return;
+    }
 
     setError(null);
     setIsRemovingBg(true);
 
     try {
-      // Send parallel requests for all sprite sheets
-      const [walkResponse, jumpResponse, attackResponse, idleResponse, cheerResponse] = await Promise.all([
-        fetch("/api/remove-background", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ imageUrl: walkSpriteSheetUrl }),
-        }),
-        fetch("/api/remove-background", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ imageUrl: jumpSpriteSheetUrl }),
-        }),
-        fetch("/api/remove-background", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ imageUrl: attackSpriteSheetUrl }),
-        }),
-        fetch("/api/remove-background", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ imageUrl: idleSpriteSheetUrl }),
-        }),
-        fetch("/api/remove-background", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ imageUrl: cheerSpriteSheetUrl }),
-        }),
-      ]);
+      const bgRemovedSheets = await Promise.all(
+        selectedSpriteTypes.map(async (type) => {
+          const imageUrl = spriteSheetUrlsByType[type];
+          if (!imageUrl) {
+            throw new Error(`Missing generated sprite sheet: ${SPRITE_LABELS[type]}.`);
+          }
 
-      const walkData = await walkResponse.json();
-      const jumpData = await jumpResponse.json();
-      const attackData = await attackResponse.json();
-      const idleData = await idleResponse.json();
-      const cheerData = await cheerResponse.json();
+          const response = await fetch("/api/remove-background", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ imageUrl }),
+          });
+          const data = await response.json();
 
-      if (!walkResponse.ok) {
-        throw new Error(walkData.error || "Failed to remove walk background");
-      }
-      if (!jumpResponse.ok) {
-        throw new Error(jumpData.error || "Failed to remove jump background");
-      }
-      if (!attackResponse.ok) {
-        throw new Error(attackData.error || "Failed to remove attack background");
-      }
-      if (!idleResponse.ok) {
-        throw new Error(idleData.error || "Failed to remove idle background");
-      }
-      if (!cheerResponse.ok) {
-        throw new Error(cheerData.error || "Failed to remove cheer background");
+          if (!response.ok) {
+            throw new Error(data.error || `Failed to remove ${SPRITE_LABELS[type]} background`);
+          }
+
+          return {
+            type,
+            data: data as { imageUrl: string; width: number; height: number },
+          };
+        })
+      );
+
+      for (const item of bgRemovedSheets) {
+        applySingleBgRemovalResult(item.type, item.data);
       }
 
-      setWalkBgRemovedUrl(walkData.imageUrl);
-      setJumpBgRemovedUrl(jumpData.imageUrl);
-      setAttackBgRemovedUrl(attackData.imageUrl);
-      setIdleBgRemovedUrl(idleData.imageUrl);
-      setCheerBgRemovedUrl(cheerData.imageUrl);
-      setWalkSpriteSheetDimensions({ width: walkData.width, height: walkData.height });
-      setJumpSpriteSheetDimensions({ width: jumpData.width, height: jumpData.height });
-      setAttackSpriteSheetDimensions({ width: attackData.width, height: attackData.height });
-      setIdleSpriteSheetDimensions({ width: idleData.width, height: idleData.height });
-      setCheerSpriteSheetDimensions({ width: cheerData.width, height: cheerData.height });
       markCompletedSteps(2);
       setCurrentStep(3);
     } catch (err) {
@@ -1331,39 +1361,26 @@ export default function Home() {
   };
 
   const exportAllFrames = () => {
-    walkExtractedFrames.forEach((frame, index) => {
-      const link = document.createElement("a");
-      link.href = frame.dataUrl;
-      link.download = `walk-frame-${index + 1}.png`;
-      link.click();
-    });
-    jumpExtractedFrames.forEach((frame, index) => {
-      const link = document.createElement("a");
-      link.href = frame.dataUrl;
-      link.download = `jump-frame-${index + 1}.png`;
-      link.click();
-    });
-    attackExtractedFrames.forEach((frame, index) => {
-      const link = document.createElement("a");
-      link.href = frame.dataUrl;
-      link.download = `attack-frame-${index + 1}.png`;
-      link.click();
-    });
-    idleExtractedFrames.forEach((frame, index) => {
-      const link = document.createElement("a");
-      link.href = frame.dataUrl;
-      link.download = `idle-frame-${index + 1}.png`;
-      link.click();
-    });
-    cheerExtractedFrames.forEach((frame, index) => {
-      const link = document.createElement("a");
-      link.href = frame.dataUrl;
-      link.download = `cheer-frame-${index + 1}.png`;
-      link.click();
-    });
+    const exportFrames = (type: SpriteKind, frames: Frame[]) => {
+      frames.forEach((frame, index) => {
+        const link = document.createElement("a");
+        link.href = frame.dataUrl;
+        link.download = `${type}-frame-${index + 1}.png`;
+        link.click();
+      });
+    };
+
+    if (selectedSpriteSet.has("walk")) exportFrames("walk", walkExtractedFrames);
+    if (selectedSpriteSet.has("jump")) exportFrames("jump", jumpExtractedFrames);
+    if (selectedSpriteSet.has("attack")) exportFrames("attack", attackExtractedFrames);
+    if (selectedSpriteSet.has("idle")) exportFrames("idle", idleExtractedFrames);
+    if (selectedSpriteSet.has("cheer")) exportFrames("cheer", cheerExtractedFrames);
   };
 
   const proceedToFrameExtraction = () => {
+    if (selectedSpriteTypes.length > 0) {
+      setActiveSheet(selectedSpriteTypes[0]);
+    }
     markCompletedSteps(3);
     setCurrentStep(4);
   };
@@ -1416,9 +1433,8 @@ export default function Home() {
 
     try {
       const zip = await JSZip.loadAsync(file);
-      const animations = ["walk", "jump", "attack", "idle", "cheer"] as const;
 
-      const loadFrameList = async (animationName: (typeof animations)[number]) => {
+      const loadFrameList = async (animationName: SpriteKind) => {
         const regex = new RegExp(`^frames/${animationName}/${animationName}_frame_\\d+\\.png$`);
         const frameFiles = zip
           .file(regex)
@@ -1523,17 +1539,20 @@ export default function Home() {
         }
       }
 
-      const hasCoreAnimations =
-        walkFrames.length > 0 &&
-        jumpFrames.length > 0 &&
-        attackFrames.length > 0 &&
-        idleFrames.length > 0;
+      const importedSpriteTypes = SPRITE_KINDS.filter((type) => {
+        if (type === "walk") return walkFrames.length > 0 || Boolean(walkSheet);
+        if (type === "jump") return jumpFrames.length > 0 || Boolean(jumpSheet);
+        if (type === "attack") return attackFrames.length > 0 || Boolean(attackSheet);
+        if (type === "idle") return idleFrames.length > 0 || Boolean(idleSheet);
+        return cheerFrames.length > 0 || Boolean(cheerSheet);
+      });
 
-      if (!hasCoreAnimations) {
-        throw new Error(
-          "ZIP import failed: required frames missing. Need at least walk/jump/attack/idle frame folders."
-        );
+      if (importedSpriteTypes.length === 0) {
+        throw new Error("ZIP import failed: no supported sprite sheets were found.");
       }
+
+      setSelectedSpriteTypes(importedSpriteTypes);
+      setActiveSheet(importedSpriteTypes[0]);
 
       markCompletedSteps(1, 2, 3, 4);
       setCurrentStep(4);
@@ -1554,7 +1573,7 @@ export default function Home() {
 
   const addFramesToZip = async (
     zip: JSZip,
-    animationName: "walk" | "jump" | "attack" | "idle" | "cheer",
+    animationName: SpriteKind,
     frames: Frame[]
   ) => {
     const frameFolder = zip.folder(`frames/${animationName}`);
@@ -1632,19 +1651,8 @@ export default function Home() {
   };
 
   const downloadAllAsZip = async () => {
-    if (
-      !walkBgRemovedUrl ||
-      !jumpBgRemovedUrl ||
-      !attackBgRemovedUrl ||
-      !idleBgRemovedUrl ||
-      !cheerBgRemovedUrl ||
-      walkExtractedFrames.length === 0 ||
-      jumpExtractedFrames.length === 0 ||
-      attackExtractedFrames.length === 0 ||
-      idleExtractedFrames.length === 0 ||
-      cheerExtractedFrames.length === 0
-    ) {
-      setError("Generate all sprite sheets and extract all frames first.");
+    if (!hasAllSelectedBgRemovedSheets || !hasAllSelectedExtractedFrames) {
+      setError("Generate and extract all selected sprite sheets first.");
       return;
     }
 
@@ -1667,57 +1675,47 @@ export default function Home() {
         throw new Error("Failed to initialize ZIP folder.");
       }
 
-      const [walkSheetBlob, jumpSheetBlob, attackSheetBlob, idleSheetBlob, cheerSheetBlob] = await Promise.all([
-        fetchUrlToBlob(walkBgRemovedUrl),
-        fetchUrlToBlob(jumpBgRemovedUrl),
-        fetchUrlToBlob(attackBgRemovedUrl),
-        fetchUrlToBlob(idleBgRemovedUrl),
-        fetchUrlToBlob(cheerBgRemovedUrl),
-      ]);
+      const selectedSheets = await Promise.all(
+        selectedSpriteTypes.map(async (type) => {
+          const url = bgRemovedUrlsByType[type];
+          if (!url) {
+            throw new Error(`Missing background-removed sprite sheet for ${SPRITE_LABELS[type]}.`);
+          }
+          return { type, blob: await fetchUrlToBlob(url) };
+        })
+      );
 
-      sheetsFolder.file("walk_sheet.png", walkSheetBlob);
-      sheetsFolder.file("jump_sheet.png", jumpSheetBlob);
-      sheetsFolder.file("attack_sheet.png", attackSheetBlob);
-      sheetsFolder.file("idle_sheet.png", idleSheetBlob);
-      sheetsFolder.file("cheer_sheet.png", cheerSheetBlob);
+      for (const item of selectedSheets) {
+        sheetsFolder.file(`${item.type}_sheet.png`, item.blob);
+        originalBgRemovedFolder.file(`${item.type}_bg_removed_uncut.png`, item.blob);
+      }
 
-      originalBgRemovedFolder.file("walk_bg_removed_uncut.png", walkSheetBlob);
-      originalBgRemovedFolder.file("jump_bg_removed_uncut.png", jumpSheetBlob);
-      originalBgRemovedFolder.file("attack_bg_removed_uncut.png", attackSheetBlob);
-      originalBgRemovedFolder.file("idle_bg_removed_uncut.png", idleSheetBlob);
-      originalBgRemovedFolder.file("cheer_bg_removed_uncut.png", cheerSheetBlob);
+      for (const type of selectedSpriteTypes) {
+        await addFramesToZip(zip, type, extractedFramesByType[type]);
+      }
 
-      await addFramesToZip(zip, "walk", walkExtractedFrames);
-      await addFramesToZip(zip, "jump", jumpExtractedFrames);
-      await addFramesToZip(zip, "attack", attackExtractedFrames);
-      await addFramesToZip(zip, "idle", idleExtractedFrames);
-      await addFramesToZip(zip, "cheer", cheerExtractedFrames);
+      const animationGifs = await Promise.all(
+        selectedSpriteTypes.map(async (type) => ({
+          type,
+          blob: await createGifFromFrames(extractedFramesByType[type], fps),
+        }))
+      );
 
-      const [walkGif, jumpGif, attackGif, idleGif, cheerGif] = await Promise.all([
-        createGifFromFrames(walkExtractedFrames, fps),
-        createGifFromFrames(jumpExtractedFrames, fps),
-        createGifFromFrames(attackExtractedFrames, fps),
-        createGifFromFrames(idleExtractedFrames, fps),
-        createGifFromFrames(cheerExtractedFrames, fps),
-      ]);
+      for (const animation of animationGifs) {
+        animationsFolder.file(`${animation.type}.gif`, animation.blob);
+      }
 
-      animationsFolder.file("walk.gif", walkGif);
-      animationsFolder.file("jump.gif", jumpGif);
-      animationsFolder.file("attack.gif", attackGif);
-      animationsFolder.file("idle.gif", idleGif);
-      animationsFolder.file("cheer.gif", cheerGif);
+      const animationCounts: Partial<Record<SpriteKind, number>> = {};
+      for (const type of selectedSpriteTypes) {
+        animationCounts[type] = extractedFramesByType[type].length;
+      }
 
       const manifest = {
         createdAt: new Date().toISOString(),
         stylePreset,
         gifFps: fps,
-        animations: {
-          walk: walkExtractedFrames.length,
-          jump: jumpExtractedFrames.length,
-          attack: attackExtractedFrames.length,
-          idle: idleExtractedFrames.length,
-          cheer: cheerExtractedFrames.length,
-        },
+        selectedSpriteTypes,
+        animations: animationCounts,
       };
       zip.file("manifest.json", JSON.stringify(manifest, null, 2));
 
@@ -1838,6 +1836,38 @@ export default function Home() {
               <span style={{ color: "var(--text-tertiary)", fontSize: "0.875rem" }}>
                 ({spriteGridCols * spriteGridRows} frames per animation)
               </span>
+            </div>
+          </div>
+
+          <div className="input-group" style={{ marginBottom: "1rem" }}>
+            <label>Sprite Sheet Types</label>
+            <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+              {SPRITE_KINDS.map((type) => (
+                <label
+                  key={type}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "0.35rem",
+                    padding: "0.35rem 0.6rem",
+                    border: "1px solid var(--border-color)",
+                    borderRadius: "6px",
+                    background: selectedSpriteSet.has(type) ? "var(--bg-tertiary)" : "var(--bg-secondary)",
+                    cursor: "pointer",
+                    userSelect: "none",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={selectedSpriteSet.has(type)}
+                    onChange={() => toggleSpriteSelection(type)}
+                  />
+                  <span style={{ fontSize: "0.85rem" }}>{SPRITE_LABELS[type]}</span>
+                </label>
+              ))}
+            </div>
+            <div style={{ marginTop: "0.35rem", color: "var(--text-tertiary)", fontSize: "0.8rem" }}>
+              Selected: {selectedSpriteLabelList || "None"}
             </div>
           </div>
 
@@ -2017,7 +2047,9 @@ export default function Home() {
               {isGeneratingCharacter
                 ? "Generating..."
                 : characterInputMode === "image"
-                ? `Convert to ${currentStyle.label}`
+                ? stylePreset === "preserve-original"
+                  ? "Use Original Style"
+                  : `Convert to ${currentStyle.label}`
                 : "Generate Character"}
             </button>
           </div>
@@ -2027,39 +2059,48 @@ export default function Home() {
               <FalSpinner />
               <span className="loading-text">
                 {characterInputMode === "image"
-                  ? `Converting to ${currentStyle.label}...`
+                  ? stylePreset === "preserve-original"
+                    ? "Keeping original image style..."
+                    : `Converting to ${currentStyle.label}...`
                   : "Generating your character..."}
               </span>
             </div>
           )}
 
-          {characterImageUrl && (
+          {step1ReferenceImageUrl && (
             <>
               <div className="image-preview">
-                <img src={characterImageUrl} alt="Generated character" />
+                <img
+                  src={step1ReferenceImageUrl}
+                  alt={characterImageUrl ? "Generated character" : "Reference character image"}
+                />
               </div>
 
               <div className="button-group">
-                <button
-                  className="btn btn-secondary"
-                  onClick={generateCharacter}
-                  disabled={isGeneratingCharacter}
-                >
-                  Regenerate
-                </button>
+                {characterImageUrl && (
+                  <button
+                    className="btn btn-secondary"
+                    onClick={generateCharacter}
+                    disabled={isGeneratingCharacter}
+                  >
+                    Regenerate
+                  </button>
+                )}
                 <button
                   className="btn btn-success"
                   onClick={generateSpriteSheet}
-                  disabled={isGeneratingSpriteSheet}
+                  disabled={isGeneratingSpriteSheet || selectedSpriteTypes.length === 0}
                 >
-                  {isGeneratingSpriteSheet ? "Creating Sprite Sheet..." : "Use for Sprite Sheet →"}
+                  {isGeneratingSpriteSheet
+                    ? "Creating Sprite Sheets..."
+                    : `Generate ${selectedSpriteTypes.length} Selected Sheet${selectedSpriteTypes.length > 1 ? "s" : ""} →`}
                 </button>
               </div>
 
               {isGeneratingSpriteSheet && (
                 <div className="loading">
                   <FalSpinner />
-                  <span className="loading-text">Creating sprite sheets...</span>
+                  <span className="loading-text">Creating selected sprite sheets...</span>
                 </div>
               )}
             </>
@@ -2076,10 +2117,11 @@ export default function Home() {
           </h2>
 
           <p className="description-text">
-            Walk, jump, attack, idle, and cheer sprite sheets have been generated. If poses don&apos;t look right, try regenerating.
+            Selected sprite sheets ({selectedSpriteLabelList}) have been generated. If poses don&apos;t look right, try regenerating.
           </p>
 
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "1rem", marginBottom: "1rem" }}>
+            {selectedSpriteSet.has("walk") && (
             <div>
               <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>
                 Walk ({spriteGridCols * spriteGridRows} frames)
@@ -2098,6 +2140,8 @@ export default function Home() {
                 {regeneratingSpriteSheet === "walk" ? "Regenerating..." : "Regen Walk"}
               </button>
             </div>
+            )}
+            {selectedSpriteSet.has("jump") && (
             <div>
               <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>
                 Jump ({spriteGridCols * spriteGridRows} frames)
@@ -2116,6 +2160,8 @@ export default function Home() {
                 {regeneratingSpriteSheet === "jump" ? "Regenerating..." : "Regen Jump"}
               </button>
             </div>
+            )}
+            {selectedSpriteSet.has("attack") && (
             <div>
               <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>
                 Attack ({spriteGridCols * spriteGridRows} frames)
@@ -2134,13 +2180,15 @@ export default function Home() {
                 {regeneratingSpriteSheet === "attack" ? "Regenerating..." : "Regen Attack"}
               </button>
             </div>
+            )}
+            {selectedSpriteSet.has("idle") && (
             <div>
               <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>
-                Idle ({spriteGridCols * spriteGridRows} frames)
+                Phone Wait ({spriteGridCols * spriteGridRows} frames)
               </h4>
               {idleSpriteSheetUrl && (
                 <div className="image-preview" style={{ margin: 0, opacity: regeneratingSpriteSheet === "idle" ? 0.5 : 1 }}>
-                  <img src={idleSpriteSheetUrl} alt="Idle sprite sheet" />
+                  <img src={idleSpriteSheetUrl} alt="Phone wait sprite sheet" />
                 </div>
               )}
               <button
@@ -2149,16 +2197,18 @@ export default function Home() {
                 disabled={isGeneratingSpriteSheet || regeneratingSpriteSheet !== null || isRemovingBg}
                 style={{ fontSize: "0.75rem", padding: "0.25rem 0.5rem", marginTop: "0.5rem", width: "100%" }}
               >
-                {regeneratingSpriteSheet === "idle" ? "Regenerating..." : "Regen Idle"}
+                {regeneratingSpriteSheet === "idle" ? "Regenerating..." : "Regen Phone Wait"}
               </button>
             </div>
+            )}
+            {selectedSpriteSet.has("cheer") && (
             <div>
               <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>
-                Cheer ({spriteGridCols * spriteGridRows} frames)
+                Phone Call ({spriteGridCols * spriteGridRows} frames)
               </h4>
               {cheerSpriteSheetUrl && (
                 <div className="image-preview" style={{ margin: 0, opacity: regeneratingSpriteSheet === "cheer" ? 0.5 : 1 }}>
-                  <img src={cheerSpriteSheetUrl} alt="Cheer sprite sheet" />
+                  <img src={cheerSpriteSheetUrl} alt="Phone call sprite sheet" />
                 </div>
               )}
               <button
@@ -2167,16 +2217,21 @@ export default function Home() {
                 disabled={isGeneratingSpriteSheet || regeneratingSpriteSheet !== null || isRemovingBg}
                 style={{ fontSize: "0.75rem", padding: "0.25rem 0.5rem", marginTop: "0.5rem", width: "100%" }}
               >
-                {regeneratingSpriteSheet === "cheer" ? "Regenerating..." : "Regen Cheer"}
+                {regeneratingSpriteSheet === "cheer" ? "Regenerating..." : "Regen Phone Call"}
               </button>
             </div>
+            )}
           </div>
 
           {(isGeneratingSpriteSheet || regeneratingSpriteSheet) && (
             <div className="loading">
               <FalSpinner />
               <span className="loading-text">
-                {isGeneratingSpriteSheet ? "Regenerating all sprite sheets..." : `Regenerating ${regeneratingSpriteSheet} sprite sheet...`}
+                {isGeneratingSpriteSheet
+                  ? "Regenerating selected sprite sheets..."
+                  : regeneratingSpriteSheet
+                  ? `Regenerating ${SPRITE_LABELS[regeneratingSpriteSheet]} sprite sheet...`
+                  : "Regenerating sprite sheet..."}
               </span>
             </div>
           )}
@@ -2188,14 +2243,14 @@ export default function Home() {
             <button
               className="btn btn-secondary"
               onClick={generateSpriteSheet}
-              disabled={isGeneratingSpriteSheet || isRemovingBg}
+              disabled={isGeneratingSpriteSheet || isRemovingBg || selectedSpriteTypes.length === 0}
             >
-              Regenerate All
+              Regenerate Selected
             </button>
             <button
               className="btn btn-success"
               onClick={removeBackground}
-              disabled={isRemovingBg || isGeneratingSpriteSheet || !walkSpriteSheetUrl || !jumpSpriteSheetUrl || !attackSpriteSheetUrl || !idleSpriteSheetUrl || !cheerSpriteSheetUrl}
+              disabled={isRemovingBg || isGeneratingSpriteSheet || !hasAllSelectedSpriteSheets}
             >
               {isRemovingBg ? "Removing Backgrounds..." : "Remove Backgrounds →"}
             </button>
@@ -2204,7 +2259,7 @@ export default function Home() {
           {isRemovingBg && (
             <div className="loading">
               <FalSpinner />
-              <span className="loading-text">Removing backgrounds from all sheets...</span>
+              <span className="loading-text">Removing backgrounds from selected sheets...</span>
             </div>
           )}
         </div>
@@ -2219,10 +2274,11 @@ export default function Home() {
           </h2>
 
           <p className="description-text">
-            Backgrounds have been removed. Now let&apos;s extract the individual frames.
+            Backgrounds have been removed for selected sprite types. Now let&apos;s extract the individual frames.
           </p>
 
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "1rem", marginBottom: "1rem" }}>
+            {selectedSpriteSet.has("walk") && (
             <div>
               <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>Walk Cycle</h4>
               {walkBgRemovedUrl && (
@@ -2231,6 +2287,8 @@ export default function Home() {
                 </div>
               )}
             </div>
+            )}
+            {selectedSpriteSet.has("jump") && (
             <div>
               <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>Jump</h4>
               {jumpBgRemovedUrl && (
@@ -2239,6 +2297,8 @@ export default function Home() {
                 </div>
               )}
             </div>
+            )}
+            {selectedSpriteSet.has("attack") && (
             <div>
               <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>Attack</h4>
               {attackBgRemovedUrl && (
@@ -2247,22 +2307,27 @@ export default function Home() {
                 </div>
               )}
             </div>
+            )}
+            {selectedSpriteSet.has("idle") && (
             <div>
-              <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>Idle</h4>
+              <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>Phone Wait</h4>
               {idleBgRemovedUrl && (
                 <div className="image-preview" style={{ margin: 0 }}>
-                  <img src={idleBgRemovedUrl} alt="Idle sprite sheet with background removed" />
+                  <img src={idleBgRemovedUrl} alt="Phone wait sprite sheet with background removed" />
                 </div>
               )}
             </div>
+            )}
+            {selectedSpriteSet.has("cheer") && (
             <div>
-              <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>Cheer</h4>
+              <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>Phone Call</h4>
               {cheerBgRemovedUrl && (
                 <div className="image-preview" style={{ margin: 0 }}>
-                  <img src={cheerBgRemovedUrl} alt="Cheer sprite sheet with background removed" />
+                  <img src={cheerBgRemovedUrl} alt="Phone call sprite sheet with background removed" />
                 </div>
               )}
             </div>
+            )}
           </div>
 
           <div className="button-group">
@@ -2290,40 +2355,50 @@ export default function Home() {
 
           {/* Tab buttons */}
           <div style={{ display: "flex", gap: "0.5rem", marginBottom: "1rem" }}>
+            {selectedSpriteSet.has("walk") && (
             <button
               className={`btn ${activeSheet === "walk" ? "btn-primary" : "btn-secondary"}`}
               onClick={() => setActiveSheet("walk")}
             >
               Walk Cycle
             </button>
+            )}
+            {selectedSpriteSet.has("jump") && (
             <button
               className={`btn ${activeSheet === "jump" ? "btn-primary" : "btn-secondary"}`}
               onClick={() => setActiveSheet("jump")}
             >
               Jump
             </button>
+            )}
+            {selectedSpriteSet.has("attack") && (
             <button
               className={`btn ${activeSheet === "attack" ? "btn-primary" : "btn-secondary"}`}
               onClick={() => setActiveSheet("attack")}
             >
               Attack
             </button>
+            )}
+            {selectedSpriteSet.has("idle") && (
             <button
               className={`btn ${activeSheet === "idle" ? "btn-primary" : "btn-secondary"}`}
               onClick={() => setActiveSheet("idle")}
             >
-              Idle
+              Phone Wait
             </button>
+            )}
+            {selectedSpriteSet.has("cheer") && (
             <button
               className={`btn ${activeSheet === "cheer" ? "btn-primary" : "btn-secondary"}`}
               onClick={() => setActiveSheet("cheer")}
             >
-              Cheer
+              Phone Call
             </button>
+            )}
           </div>
 
           {/* Walk frame extraction */}
-          {activeSheet === "walk" && (
+          {selectedSpriteSet.has("walk") && activeSheet === "walk" && (
             <>
               <div className="frame-controls">
                 <label htmlFor="walkGridCols">Columns:</label>
@@ -2399,7 +2474,7 @@ export default function Home() {
           )}
 
           {/* Jump frame extraction */}
-          {activeSheet === "jump" && (
+          {selectedSpriteSet.has("jump") && activeSheet === "jump" && (
             <>
               <div className="frame-controls">
                 <label htmlFor="jumpGridCols">Columns:</label>
@@ -2475,7 +2550,7 @@ export default function Home() {
           )}
 
           {/* Attack frame extraction */}
-          {activeSheet === "attack" && (
+          {selectedSpriteSet.has("attack") && activeSheet === "attack" && (
             <>
               <div className="frame-controls">
                 <label htmlFor="attackGridCols">Columns:</label>
@@ -2550,8 +2625,8 @@ export default function Home() {
             </>
           )}
 
-          {/* Idle frame extraction */}
-          {activeSheet === "idle" && (
+          {/* Phone wait frame extraction */}
+          {selectedSpriteSet.has("idle") && activeSheet === "idle" && (
             <>
               <div className="frame-controls">
                 <label htmlFor="idleGridCols">Columns:</label>
@@ -2585,7 +2660,7 @@ export default function Home() {
                     <img
                       ref={idleSpriteSheetRef}
                       src={idleBgRemovedUrl}
-                      alt="Idle sprite sheet"
+                      alt="Phone wait sprite sheet"
                       onLoad={(e) => {
                         const img = e.target as HTMLImageElement;
                         setIdleSpriteSheetDimensions({ width: img.naturalWidth, height: img.naturalHeight });
@@ -2617,8 +2692,8 @@ export default function Home() {
                 <div className="frames-preview">
                   {idleExtractedFrames.map((frame, index) => (
                     <div key={index} className="frame-thumb">
-                      <img src={frame.dataUrl} alt={`Idle frame ${index + 1}`} />
-                      <div className="frame-label">Idle {index + 1}</div>
+                      <img src={frame.dataUrl} alt={`Phone wait frame ${index + 1}`} />
+                      <div className="frame-label">Phone wait {index + 1}</div>
                     </div>
                   ))}
                 </div>
@@ -2626,8 +2701,8 @@ export default function Home() {
             </>
           )}
 
-          {/* Cheer frame extraction */}
-          {activeSheet === "cheer" && (
+          {/* Phone call frame extraction */}
+          {selectedSpriteSet.has("cheer") && activeSheet === "cheer" && (
             <>
               <div className="frame-controls">
                 <label htmlFor="cheerGridCols">Columns:</label>
@@ -2661,7 +2736,7 @@ export default function Home() {
                     <img
                       ref={cheerSpriteSheetRef}
                       src={cheerBgRemovedUrl}
-                      alt="Cheer sprite sheet"
+                      alt="Phone call sprite sheet"
                       onLoad={(e) => {
                         const img = e.target as HTMLImageElement;
                         setCheerSpriteSheetDimensions({ width: img.naturalWidth, height: img.naturalHeight });
@@ -2693,8 +2768,8 @@ export default function Home() {
                 <div className="frames-preview">
                   {cheerExtractedFrames.map((frame, index) => (
                     <div key={index} className="frame-thumb">
-                      <img src={frame.dataUrl} alt={`Cheer frame ${index + 1}`} />
-                      <div className="frame-label">Cheer {index + 1}</div>
+                      <img src={frame.dataUrl} alt={`Phone call frame ${index + 1}`} />
+                      <div className="frame-label">Phone call {index + 1}</div>
                     </div>
                   ))}
                 </div>
@@ -2709,21 +2784,14 @@ export default function Home() {
             <button
               className="btn btn-primary"
               onClick={downloadAllAsZip}
-              disabled={
-                isExportingZip ||
-                walkExtractedFrames.length === 0 ||
-                jumpExtractedFrames.length === 0 ||
-                attackExtractedFrames.length === 0 ||
-                idleExtractedFrames.length === 0 ||
-                cheerExtractedFrames.length === 0
-              }
+              disabled={isExportingZip || !hasAllSelectedExtractedFrames}
             >
               {isExportingZip ? "Preparing ZIP..." : "Download All (ZIP)"}
             </button>
             <button
               className="btn btn-success"
               onClick={proceedToSandbox}
-              disabled={walkExtractedFrames.length === 0 || jumpExtractedFrames.length === 0 || attackExtractedFrames.length === 0 || idleExtractedFrames.length === 0 || cheerExtractedFrames.length === 0}
+              disabled={!hasAllSelectedExtractedFrames}
             >
               Try in Sandbox →
             </button>
@@ -2814,7 +2882,7 @@ export default function Home() {
               </div>
             </div>
             <div>
-              <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>Idle Frames</h4>
+              <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>Phone Wait Frames</h4>
               <div className="frames-preview" style={{ margin: 0, justifyContent: "flex-start" }}>
                 {idleExtractedFrames.map((frame, index) => (
                   <div key={index} className="frame-thumb">
@@ -2825,7 +2893,7 @@ export default function Home() {
               </div>
             </div>
             <div>
-              <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>Cheer Frames</h4>
+              <h4 style={{ marginBottom: "0.5rem", color: "var(--text-secondary)", fontSize: "0.85rem" }}>Phone Call Frames</h4>
               <div className="frames-preview" style={{ margin: 0, justifyContent: "flex-start" }}>
                 {cheerExtractedFrames.map((frame, index) => (
                   <div key={index} className="frame-thumb">
@@ -2840,21 +2908,31 @@ export default function Home() {
           <div className="export-section">
             <h3 style={{ marginBottom: "0.75rem" }}>Export</h3>
             <div className="export-options">
+              {selectedSpriteSet.has("walk") && (
               <button className="btn btn-primary" onClick={exportWalkSpriteSheet}>
                 Walk Sheet
               </button>
+              )}
+              {selectedSpriteSet.has("jump") && (
               <button className="btn btn-primary" onClick={exportJumpSpriteSheet}>
                 Jump Sheet
               </button>
+              )}
+              {selectedSpriteSet.has("attack") && (
               <button className="btn btn-primary" onClick={exportAttackSpriteSheet}>
                 Attack Sheet
               </button>
+              )}
+              {selectedSpriteSet.has("idle") && (
               <button className="btn btn-primary" onClick={exportIdleSpriteSheet}>
-                Idle Sheet
+                Phone Wait Sheet
               </button>
+              )}
+              {selectedSpriteSet.has("cheer") && (
               <button className="btn btn-primary" onClick={exportCheerSpriteSheet}>
-                Cheer Sheet
+                Phone Call Sheet
               </button>
+              )}
               <button className="btn btn-secondary" onClick={exportAllFrames}>
                 All Frames
               </button>
@@ -2887,7 +2965,7 @@ export default function Home() {
           </h2>
 
           <p className="description-text">
-            Walk, jump, attack, and cheer with your character! Use the keyboard to control movement.
+            Walk, jump, attack, phone wait, and phone call with your character! Use the keyboard to control movement.
           </p>
 
           {/* Background mode tabs */}
@@ -3006,7 +3084,7 @@ export default function Home() {
           </div>
 
           <div className="keyboard-hint" style={{ marginTop: "1rem" }}>
-            <kbd>A</kbd>/<kbd>←</kbd> walk left | <kbd>D</kbd>/<kbd>→</kbd> walk right | <kbd>W</kbd>/<kbd>↑</kbd> jump | <kbd>J</kbd> attack | <kbd>H</kbd> cheer
+            <kbd>A</kbd>/<kbd>←</kbd> walk left | <kbd>D</kbd>/<kbd>→</kbd> walk right | <kbd>W</kbd>/<kbd>↑</kbd> jump | <kbd>J</kbd> attack | <kbd>H</kbd> phone call
           </div>
 
           <div className="animation-controls" style={{ marginTop: "1rem" }}>
@@ -3055,6 +3133,8 @@ export default function Home() {
               setCharacterInputMode("text");
               setSpriteGridCols(2);
               setSpriteGridRows(2);
+              setSelectedSpriteTypes(SPRITE_KINDS);
+              setActiveSheet("walk");
               setStylePreset(DEFAULT_STYLE_PRESET);
               setBackgroundMode("default");
               setCustomBackgroundLayers({ layer1Url: null, layer2Url: null, layer3Url: null });

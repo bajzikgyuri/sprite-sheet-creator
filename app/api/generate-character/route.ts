@@ -16,11 +16,26 @@ export async function POST(request: NextRequest) {
     const { prompt, imageUrl, stylePreset } = await request.json();
     const resolvedStylePreset = resolveStylePreset(stylePreset);
     const styleConfig = STYLE_PRESETS[resolvedStylePreset];
+    const trimmedPrompt = typeof prompt === "string" ? prompt.trim() : "";
+    const isOriginalStyle = resolvedStylePreset === "preserve-original";
 
     // Image-to-image mode: convert uploaded image to selected style
     if (imageUrl) {
-      const fullPrompt = prompt
-        ? `${prompt}. ${styleConfig.characterImageInstruction}`
+      if (isOriginalStyle && !trimmedPrompt) {
+        serverLogger.info("generate-character image mode passthrough", {
+          requestId,
+          durationMs: Date.now() - startedAt,
+          stylePreset: resolvedStylePreset,
+        });
+        return NextResponse.json({
+          imageUrl,
+          stylePreset: resolvedStylePreset,
+          requestId,
+        });
+      }
+
+      const fullPrompt = trimmedPrompt
+        ? `${trimmedPrompt}. ${styleConfig.characterImageInstruction}`
         : styleConfig.characterImageInstruction;
 
       const result = await fal.subscribe("fal-ai/nano-banana-2/edit", {
@@ -63,7 +78,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Text-to-image mode: generate from prompt
-    if (!prompt) {
+    if (!trimmedPrompt) {
       serverLogger.warn("generate-character validation failed", {
         requestId,
         reason: "missing_prompt_or_image",
@@ -74,7 +89,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const fullPrompt = `${prompt}. ${styleConfig.characterTextInstruction}`;
+    const fullPrompt = `${trimmedPrompt}. ${styleConfig.characterTextInstruction}`;
 
     const result = await fal.subscribe("fal-ai/nano-banana-2", {
       input: {

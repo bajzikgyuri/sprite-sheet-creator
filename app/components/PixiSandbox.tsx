@@ -606,7 +606,14 @@ export default function PixiSandbox({
 
   // Initialize
   useEffect(() => {
-    if (!containerRef.current || walkFrames.length === 0) return;
+    const hasRenderableFrames =
+      walkFrames.length > 0 ||
+      jumpFrames.length > 0 ||
+      attackFrames.length > 0 ||
+      idleFrames.length > 0 ||
+      cheerFrames.length > 0;
+
+    if (!containerRef.current || !hasRenderableFrames) return;
 
     containerRef.current.innerHTML = "";
     
@@ -674,7 +681,7 @@ export default function PixiSandbox({
       window.removeEventListener("keyup", handleKeyUp);
       cancelAnimationFrame(animationRef.current);
     };
-  }, [walkFrames, gameLoop]);
+  }, [walkFrames, jumpFrames, attackFrames, idleFrames, cheerFrames, gameLoop]);
 
   return (
     <div className="pixi-sandbox-container">
